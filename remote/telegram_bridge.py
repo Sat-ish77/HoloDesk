@@ -38,6 +38,7 @@ HELP = (
     "/log         last actions I ran\n"
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
+    "/call        I ring your phone and brief you\n"
     "/whoami      your Telegram user ID\n\n"
     "Risky actions (delete, shutdown, unknown commands) wait for your 'yes'."
 )
@@ -225,6 +226,12 @@ class TelegramBridge(TelegramSender):
             text = "Take a screenshot and send it to me."
         elif command == "/log":
             text = "Show the last 8 actions from the audit log."
+        elif command == "/call":
+            phone = getattr(self.engine, "phone", None)
+            if phone is None:
+                return self.send_message(chat_id, "Phone calls are not set up: fill the TWILIO_* lines in .env.")
+            return self.send_message(chat_id, "Calling you now." if phone.call_async()
+                                     else "A call is already in progress.")
         elif command:
             return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
 

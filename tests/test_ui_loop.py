@@ -228,8 +228,9 @@ def test_window_risk_is_judged_on_the_element_name(notepad):
     click, type_ = (t for t in ui.build() if t.name in ("click", "type"))
     assert click.risk_for({"ref": "u1"}) == Risk.ACT and click.risk_for({"ref": "u3"}) == Risk.DANGER
     assert 'click Button "Delete" in the window "Untitled - Notepad"' == click.summary_for({"ref": "u3"})
-    assert type_.risk_for({"ref": "u5", "text": "a"}) == Risk.ACT
-    assert type_.risk_for({"ref": "u5", "text": "a", "press_enter": True}) == Risk.DANGER
+    assert type_.risk_for({"ref": "u2", "text": "a"}) == Risk.ACT
+    assert type_.risk_for({"ref": "u2", "text": "a", "press_enter": True}) == Risk.DANGER      # Enter in a document or chat box
+    assert type_.risk_for({"ref": "u5", "text": "a", "press_enter": True}) == Risk.ACT         # "File name:" only names a file
 
 
 def test_private_windows_are_not_read(notepad, monkeypatch):

@@ -107,6 +107,17 @@ def notify_phone(args: dict, ctx: ToolContext) -> dict:
     return {"ok": True, "message": "Sent to the phone."}
 
 
+def call_me(args: dict, ctx: ToolContext) -> dict:
+    phone = getattr(ctx.engine, "phone", None)
+    if phone is None:
+        return {"ok": False, "error": "phone calls are not set up (TWILIO_* settings in .env)"}
+    if ctx.source == "phone":
+        return {"ok": False, "error": "we are already on a call"}
+    if not phone.call_async((args.get("say") or "").strip() or None):
+        return {"ok": False, "error": "a call is already in progress"}
+    return {"ok": True, "message": "Calling the user's phone now."}
+
+
 def recent_actions(args: dict, ctx: ToolContext) -> dict:
     limit = max(1, min(int(args.get("limit") or 10), 40))
     rows = []
@@ -157,6 +168,12 @@ def build() -> list[Tool]:
         Tool(name="notify_phone", shelf=True, description="Send a message to the user's phone.",
              parameters={"type": "object", "properties": {"message": {"type": "string"}}, "required": ["message"]},
              handler=notify_phone, keywords=("phone", "text me", "message me", "notify", "send me", "पठाऊ", "pathau")),
+        Tool(name="call_me", shelf=True, risk=Risk.ACT,
+             description="Ring the user's own phone and talk to them. Without 'say' the call opens "
+                         "with a briefing on their most important tasks.",
+             parameters={"type": "object", "properties": {
+                 "say": {"type": "string", "description": "The first thing to say on the call."}}},
+             handler=call_me, keywords=("call me", "ring me", "phone call", "brief me", "फोन", "phone gara")),
         Tool(name="recent_actions", shelf=True,
              description="The audit log: which actions were run recently, from where, and whether they worked.",
              parameters={"type": "object", "properties": {"limit": {"type": "integer"}}},

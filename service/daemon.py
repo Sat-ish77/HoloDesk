@@ -99,6 +99,9 @@ def main() -> int:
     bridge.start()
     monitors = Monitors(notify=bridge.notify, engine=engine)
     monitors.start()
+    if engine.phone is not None and os.getenv("HOLODESK_CALL_TIMES"):
+        from remote.phone import CallSchedule
+        CallSchedule(engine.phone, os.getenv("HOLODESK_CALL_TIMES")).start()
 
     stop = threading.Event()
 

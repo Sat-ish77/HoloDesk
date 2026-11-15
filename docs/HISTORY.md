@@ -283,3 +283,30 @@ always-on; wake word.
 - **Small, separate commits; push to `brain-v3-test` only.** The user tests by voice after each batch.
 - Windows: backslashes in shell heredocs get eaten; write files with an editor, use raw strings.
 - Keep the user's preferences: he decides models and cost; he wants honesty, numbers and plain words.
+
+## 10. Rounds 4 and 5 (cloud, 2026-11-14 and 15)
+
+Round 4: one see-act-check loop replaced the per-task code. See `docs/DESIGN_AGENT_LOOP.md` and
+`docs/HANDOFF_ROUND4.md` section 5 for what was built and deleted.
+
+Round 5, asked for by the user: "see anything on the screen", Twilio calls, less dumb, friend/manager.
+
+- **Screen picture channel** (`brain/tools/ui.py`): `look where="screen"` returns a JPEG of the whole
+  screen (long edge shrunk as in `computer._Screen`); the engine attaches it as an `image_url` user
+  message after the turn's tool results and keeps only the newest (`_attach_shot`). `click` takes
+  `x`, `y` (picture pixels, mapped back through display scaling) and `target`. Risk: DANGER when the
+  model's `target` or the UI Automation name under the point is risky. The driver model must accept images.
+- **Repeat guard bug**: an exact repeat of any call was refused, including a second `look` and a second
+  click on the same ref, so "look again" and "next, next" could not work. Calls that return a view are
+  no longer memoised. Likely part of "feels dumber".
+- **Twilio** (`remote/phone.py`): outbound only, dials `TWILIO_TO` only. Say + Record per turn with a
+  TwiML Bin as the Record action (hold), recordings polled over REST, transcribed with CloudSTT,
+  deleted from Twilio, answered by updating the live call. `engine.reply(..., source="phone")`, so
+  the policy's yes/no works on the call. `call_me` tool (shelf), Telegram `/call`, daily times in
+  `HOLODESK_CALL_TIMES`. 6 to 15 s per turn expected; not measured.
+- **Prompt**: WHO YOU ARE section (works for the user, plans multi-step jobs, tries another way twice
+  before reporting failure) and a phone style.
+
+Unverified: everything above on Windows and with real services. No real call was placed, no real
+screen was captured, no real model saw a picture. Whether Twilio lists a recording before or only
+after the hold Bin starts is assumed from the docs.

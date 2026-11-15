@@ -5,9 +5,11 @@ One pair of eyes and one pair of hands for any window.
     click  -> act on a ref
     type   -> fill a ref (or the focused control)
 
-Two channels give the same kind of map:
+Three channels, cheapest first:
   web     HoloDesk's Chrome: the page map (refs e1, e2 ...), brain/tools/pagemap.py
   window  any other window: the Windows UI Automation tree (refs u1, u2 ...)
+  screen  a picture of the whole screen, for what has no tree (canvas apps, games,
+          remote desktops, a button the tree does not list): click by x, y in the picture
 
 Every act returns the fresh map ("view") with its result, so the next step
 uses current refs without another look, and the engine keeps only the newest
@@ -35,6 +37,8 @@ _FIELDS = {"Edit", "Document", "ComboBox"}
 _WINDOW: dict = {"hwnd": None, "title": "", "elements": {}}
 # What the last web view showed, so wait_for_page can report what is new.
 _SEEN: dict = {"host": "", "lines": set()}
+# The newest screen picture: its scaler back to real screen positions, size and a fingerprint.
+_SHOT: dict = {"screen": None, "size": (0, 0), "print": b""}
 
 
 # ---------------------------------------------------------------- which window
@@ -233,8 +237,70 @@ def _window_type(ref: str, text: str, press_enter: bool) -> dict:
             "element": {"role": entry["role"], "name": entry["name"], "group": _WINDOW["title"]}}
 
 
+# ---------------------------------------------------------------- screen channel
+def _screen_view() -> dict:
+    """A picture of the screen for the model to look at. The engine attaches
+    the image; coordinates in it are mapped back to the real screen on click."""
+    import base64
+    import io
+    from .computer import _Screen
+    window = _work_window()
+    if window and any(word in window[1].lower() for word in desktop.PRIVATE_TITLE_KEYWORDS):
+        raise ToolError("a private window (banking or passwords) is in front; I won't capture it")
+    screen = _Screen(desktop._pyautogui())
+    img = screen.grab().convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    before = _SHOT["print"]
+    _SHOT.update(screen=screen, size=img.size, print=img.resize((48, 27)).convert("L").tobytes())
+    changed = sum(abs(a - b) > 24 for a, b in zip(before, _SHOT["print"])) > 12 if before else None
+    return {"ok": True, "changed": changed,
+            "view": (f"A picture of the screen, {img.width}x{img.height} pixels, is attached. To press something "
+                     "you see in it, call click with x and y (pixels in this picture) and target (what it is)."),
+            "screenshot": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")}
+
+
+def _point(args: dict) -> tuple[int, int]:
+    """Picture coordinates -> real screen coordinates, checked against the newest picture."""
+    if _SHOT["screen"] is None:
+        raise ToolError("look with where='screen' first: x and y are positions in that picture")
+    try:
+        x, y = int(args["x"]), int(args["y"])
+    except (KeyError, TypeError, ValueError):
+        raise ToolError("x and y must be whole numbers")
+    width, height = _SHOT["size"]
+    if not (0 <= x < width and 0 <= y < height):
+        raise ToolError(f"({x}, {y}) is outside the {width}x{height} picture")
+    return _SHOT["screen"].xy((x, y))
+
+
+def _name_at(sx: int, sy: int) -> str:
+    """What Windows says is under that point, when it knows. Used for the risk check."""
+    try:
+        from pywinauto import Desktop
+        return " ".join((Desktop(backend="uia").from_point(sx, sy).element_info.name or "").split())[:80]
+    except Exception:
+        return ""
+
+
+def _point_click(args: dict) -> dict:
+    target = " ".join(str(args.get("target") or "").split())
+    if not target:
+        raise ToolError("target is required with x and y: say what you are clicking")
+    sx, sy = _point(args)
+    desktop._pyautogui().click(sx, sy)
+    time.sleep(0.7)
+    seen = _screen_view()
+    seen["message"] = (f'Clicked "{target}" at ({args["x"]}, {args["y"]}). '
+                       + ("The screen changed; check the new picture." if seen.pop("changed", None)
+                          else "The screen looks the same, so it may have missed; check the new picture."))
+    return seen
+
+
 # ---------------------------------------------------------------- the tools
 def look(args: dict, ctx: ToolContext) -> dict:
+    if (args.get("where") or "").lower() == "screen":
+        return _screen_view()
     channel = _channel((args.get("where") or "auto").lower())
     text = bool(args.get("text"))
     if channel == "web":
@@ -265,8 +331,10 @@ def _is_window_ref(args: dict) -> bool:
 
 def click(args: dict, ctx: ToolContext) -> dict:
     ref = (args.get("ref") or "").strip()
+    if not ref and args.get("x") is not None:
+        return _point_click(args)
     if not ref:
-        raise ToolError("ref is required: call look and use a ref from its view")
+        raise ToolError("give a ref from the newest view, or x, y and target from a screen picture")
     if _is_window_ref(args):
         try:
             return _with_view(_window_click(ref), "window")
@@ -323,6 +391,14 @@ def _window_known(args: dict) -> dict | None:
 
 
 def _click_risk(args: dict) -> Risk:
+    if not (args.get("ref") or "").strip() and args.get("x") is not None:
+        # A pixel has no name of its own: judge what the model says it is and
+        # what Windows reports under the point, and hold if either is risky.
+        try:
+            names = [str(args.get("target") or ""), _name_at(*_point(args))]
+        except ToolError:
+            return Risk.ACT             # the handler raises the real error
+        return Risk.DANGER if any(bt._click_risk({"text": n}) == Risk.DANGER for n in names if n) else Risk.ACT
     if _is_window_ref(args):
         entry = _window_known(args)     # an unknown ref is refused by the handler
         return bt._click_risk({"text": entry["name"]}) if entry else Risk.ACT
@@ -345,6 +421,8 @@ def _type_risk(args: dict) -> Risk:
 
 
 def _summary(args: dict) -> str:
+    if not (args.get("ref") or "").strip() and args.get("x") is not None:
+        return f'click "{args.get("target")}" at ({args.get("x")}, {args.get("y")}) on the screen'
     if not _is_window_ref(args):
         if not (args.get("ref") or "").strip():
             return f'type "{str(args.get("text"))[:120]}" into the focused control and press Enter'
@@ -368,16 +446,21 @@ def build() -> list[Tool]:
                           "and for 'what is this', 'can you see', 'which page'. click, type and wait_for_page "
                           "return a fresh view themselves."),
              parameters={"type": "object", "properties": {
-                 "where": {"type": "string", "enum": ["auto", "web", "window"],
-                           "description": "Default auto: whichever the user has in front."},
+                 "where": {"type": "string", "enum": ["auto", "web", "window", "screen"],
+                           "description": ("Default auto: whichever the user has in front. screen: a picture of "
+                                           "the whole screen, for anything the view does not list.")},
                  "text": {"type": "boolean", "description": "Also return the words on the page or window."}}},
              handler=look,
              keywords=("see", "look", "screen", "page", "window", "what is this", "which tab", "देख", "हेर")),
         Tool(name="click",
-             description=("Click an element by its ref from the newest view. Returns what the element reads "
-                          "afterwards and the new view. Clicks that send, post, buy, delete or like are held "
-                          "for the user's OK by the system."),
-             parameters={"type": "object", "properties": {"ref": ref}, "required": ["ref"]},
+             description=("Click an element by its ref from the newest view, or anything visible in the newest "
+                          "screen picture by x, y and target. Returns what changed and the new view or picture. "
+                          "Clicks that send, post, buy, delete or like are held for the user's OK by the system."),
+             parameters={"type": "object", "properties": {
+                 "ref": ref,
+                 "x": {"type": "integer", "description": "With y: a position in the newest screen picture."},
+                 "y": {"type": "integer"},
+                 "target": {"type": "string", "description": "With x and y: what you are clicking, e.g. 'Send button'."}}},
              handler=click, risk=_click_risk, summarize=_summary,
              keywords=("click", "press", "tap", "select", "choose", "like", "क्लिक", "थिच")),
         Tool(name="type",

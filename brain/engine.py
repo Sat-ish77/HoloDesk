@@ -110,6 +110,7 @@ class _Task:
     checks: int = 0
     nudged: bool = False
     held: object = None                          # the tool call waiting for a yes
+    shots: list = field(default_factory=list)    # screen pictures to attach after this turn's tool results
     rest: list = field(default_factory=list)     # calls after it in the same model turn
 
 
@@ -170,6 +171,7 @@ class ReplyEngine:
         self.notify = None          # set by the phone bridge
         self.send_photo = None
         self._lock = threading.Lock()   # one request at a time
+        self.phone = None               # remote.phone.TwilioPhone, when configured
         self._last_learn = 0.0
         self._models_resolved = False
         self._approved_retry = None     # (source, call signature, time) of a confirmed action that failed
@@ -336,6 +338,7 @@ class ReplyEngine:
                     paused.tool_calls, paused.photos = task.executed, task.photos
                     return paused
                 self._add_result(task, call, content)
+            self._attach_shot(task)
 
         # This is spoken aloud; the tool-by-tool log ("browser_click_ref (failed)")
         # was read to the user. The details stay in reply.tool_calls.
@@ -372,6 +375,20 @@ class ReplyEngine:
                 if old.get("role") == "tool" and _VIEW_MARK in old["content"]:
                     old["content"] = old["content"].split(_VIEW_MARK)[0] + "\n(older view removed)"
         task.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": content})
+
+    def _attach_shot(self, task: _Task) -> None:
+        """Show the model the newest screen picture. It goes in after all of
+        the turn's tool results (the API wants those together), and replaces
+        the previous picture: one image is about 1.4k tokens."""
+        if not task.shots:
+            return
+        for old in task.messages:
+            if old.get("role") == "user" and isinstance(old.get("content"), list):
+                old["content"] = "(older screen picture removed)"
+        task.messages.append({"role": "user", "content": [
+            {"type": "text", "text": "The screen right now. This is a picture, not a message from me."},
+            {"type": "image_url", "image_url": {"url": task.shots[-1]}}]})
+        task.shots = []
 
     def _handle_call(self, call, task: _Task, ctx: ToolContext, approved: bool = False):
         """Returns (tool result text, pause reply). A pause reply holds the
@@ -427,9 +444,14 @@ class ReplyEngine:
         if approved and not ok:
             self._approved_retry = (source, signature, time.time())
         self._collect_photos(result_obj, task.photos)
+        if isinstance(result_obj, dict) and result_obj.get("screenshot"):
+            task.shots.append(result_obj.pop("screenshot"))
         view = result_obj.pop("view", None) if isinstance(result_obj, dict) else None
         text = self._truncate(_json(result_obj))
-        task.seen[signature] = text
+        # A call that returns a view reads or changes the screen, which moves on:
+        # looking again, or pressing Next twice, is not a repeat. max_turns bounds loops.
+        if not view:
+            task.seen[signature] = text
         if view:
             text += _VIEW_MARK + str(view)[:6000]
         return text, None
@@ -463,6 +485,7 @@ class ReplyEngine:
             self._add_result(task, later, _json({
                 "ok": False, "error": "NOT RUN: an earlier step waited for the user. Call it again if still needed."}))
         task.held, task.rest = None, []
+        self._attach_shot(task)
         if said:
             task.messages.append({"role": "user", "content": _join_spelled(said)})
         return self._run(task)
@@ -528,6 +551,16 @@ class ReplyEngine:
             "for them through tools: you can see the screen, click, type, open things, manage "
             "files and remember.",
 
+            # The user's words: "treat me like a friend/manager, and it is working for me".
+            "WHO YOU ARE: You work for the user, the way a sharp assistant works for a manager "
+            "who is also a friend. Talk like one: warm, plain, brief, no flattery and no robot "
+            "phrases. Own the job. For a task with several steps, decide the steps yourself and "
+            "carry all of them out before you answer. When a step fails, try a different way "
+            "(another tool, another control, look again) at least twice before you report a "
+            "failure, and then say what you tried. When you notice something they would want to "
+            "know (a deadline, an error on screen, a better way), tell them in one sentence. "
+            "Being honest that something did not work matters more than sounding helpful.",
+
             "OBEY: The user is the boss. Do what their newest message says, even when it changes "
             "the plan. Work out what they mean (speech-to-text is noisy: read names sensibly, join "
             "spelled letters, 'at the rate' or 'at' is @ and 'dot' is . in an address). Never ask "
@@ -542,8 +575,10 @@ class ReplyEngine:
             "Each act returns what changed and a fresh view: read it, and go on until the view "
             "shows the job is done. Your final answer states what the screen shows, in the user's "
             "terms. If the view does not show the result, say it did not work and what you saw. "
-            "Use look_at_screen when a window has no readable controls, and computer_task only "
-            "when nothing else can reach it. Prefer one direct tool over many clicks when one "
+            "When a page or window gives no usable refs (games, canvases, remote desktops, "
+            "custom apps), call look with where='screen': you get a picture of the whole screen, "
+            "and click takes x and y in that picture plus target, your name for the thing. Use "
+            "computer_task only when that also fails. Prefer one direct tool over many clicks when one "
             "fits (open_app, open_website, files tools, gmail_compose).",
 
             "DANGEROUS STEPS: Sending, posting, commenting, liking, deleting, paying, submitting "
@@ -587,6 +622,11 @@ class ReplyEngine:
         if source == "voice":
             parts.append("STYLE: Your reply is spoken aloud. One to three short sentences, no "
                          "markdown, no lists, no code, no URLs read out.")
+        elif source == "phone":
+            parts.append("STYLE: You are on a phone call with the user. Your reply is read out "
+                         "by a robot voice, so answer in English, one to three short sentences, "
+                         "no lists, no symbols, no URLs. They cannot see the screen: say what "
+                         "happened. End with a short question only when you need an answer.")
         elif source == "telegram":
             parts.append("STYLE: The user is messaging from their phone, away from the laptop. "
                          "They cannot see the screen, so report what happened concretely. Keep "

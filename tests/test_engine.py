@@ -325,7 +325,7 @@ def test_stop_said_mid_task_ends_it_between_steps():
         return call("open_app", name="one")
     engine.backend.script = [first, call("open_app", name="two"), say("never said")]
     reply = engine.reply("open one, then two")
-    assert log == [("open_app", {"name": "one"})]
+    assert log == []                                # "stop" landed before the step it had chosen ran
     assert reply.text.startswith("Stopped") and len(engine.backend.script) == 2
 
 

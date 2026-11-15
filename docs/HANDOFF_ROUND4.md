@@ -98,18 +98,14 @@ running task. `scripts/live_tasks.py` + `tests/test_live_tasks.py`.
 `social_react`, `social_comment`, `ask_chatbot`, `browser_snapshot/click_ref/type_ref/click_text/type/press_key`
 as tools, `list_ui_elements`, `click_ui_element`, `mouse_click`, `type_text` as a tool. Gmail skills kept.
 
-**TODO for Opus (not done):**
-1. Two tests fail (214 pass). Both are stale expectations from my last two changes, not code bugs:
-   - `test_engine.py::test_stop_said_mid_task_ends_it_between_steps`: "stop" now also lands between
-     the model's choice and the call, so `log == []`, not one open_app.
-   - `test_ui_loop.py::test_window_risk_is_judged_on_the_element_name`: Enter in a "File name:" field
-     is now ACT (`_SEARCH_FIELD` gained `file ?name|folder`); assert DANGER on another Edit instead.
-2. `graphify update .` was not run. `evals/live_tasks.md` was not written (the script's docstring has the usage).
-3. `docs/HISTORY.md` has no round-4 entry yet.
+**Round 5 (Fable, cloud, 2026-11-15), details in `docs/HISTORY.md` section 10:** the three TODOs
+are done (232 tests pass). Added: screen picture channel (`look where="screen"`, `click x y target`),
+Twilio calls (`remote/phone.py`, `call_me`, `/call`, `HOLODESK_CALL_TIMES`), persona and phone style
+in the system prompt, and view-returning calls may now be repeated.
 
 **Not run anywhere:** the app-window channel (`u*` refs, pywinauto) on Windows; the new voice-loop
 edits in `app/main.py` (compile-checked only; `HOLODESK_LISTEN_WHILE_WORKING` is off by default);
-any real model; Gmail; the live eval. Web channel and the loop are tested in real headless Chromium
+any real model; Gmail; the live eval; the screen picture channel on a real display; a real Twilio call. Web channel and the loop are tested in real headless Chromium
 with a scripted model.
 
 **Commands:** `python -m pytest -q` · `python scripts\smoke_test.py` ·

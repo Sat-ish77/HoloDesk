@@ -72,5 +72,11 @@ def build_engine(task_agent=None, screen_agent=None,
             engine.notify = sender.notify
         except Exception as e:
             logger.warning("phone notifications unavailable: %s", e)
+    try:
+        from remote.phone import TwilioPhone
+        from speech.stt import CloudSTT
+        engine.phone = TwilioPhone.from_env(engine, stt=CloudSTT())
+    except Exception as e:
+        logger.warning("phone calls unavailable: %s", e)
     logger.info("brain ready: %d tools, model %s", len(registry), cfg.chat_model or "auto")
     return engine
