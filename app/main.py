@@ -5,6 +5,40 @@ import queue
 from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv()
+
+
+def _die_with_threads(exc_type, exc, tb):
+    # Ctrl+C or a crash left python.exe running invisibly: worker threads kept
+    # the process alive with the mic open. Four ghosts at once answered the user
+    # on their own and starved RAM. Print the error, then end every thread.
+    import traceback
+    traceback.print_exception(exc_type, exc, tb)
+    os._exit(1)
+
+
+sys.excepthook = _die_with_threads
+# Debugging means reading the conversation; MediaPipe/protobuf warnings and
+# per-stage logs drown it out. HOLODESK_QUIET=0 brings the full log back.
+if os.getenv("HOLODESK_QUIET", "1") == "1":
+    import builtins, logging, warnings
+    os.environ.setdefault("GLOG_minloglevel", "2")  # must be set before mediapipe loads
+    os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+    warnings.filterwarnings("ignore")
+    # Filters alone don't hold: libraries re-enable warnings inside
+    # warnings.catch_warnings() mid-session, and MediaPipe's protobuf warning then
+    # floods once per frame. Silencing the printer survives any filter change.
+    warnings.showwarning = lambda *a, **k: None
+    logging.getLogger().setLevel(logging.ERROR)
+    _print = builtins.print
+
+    def _quiet_print(*args, **kwargs):
+        line = " ".join(str(a) for a in args)
+        # SPEECH DONE / INTERRUPTED stay visible: a silent reply was otherwise
+        # impossible to tell apart from a TTS that never ran.
+        if line.startswith(("YOU:", "HOLO:", "TOOL:", "EXIT:", "SPEECH")) or "ERROR" in line.upper():
+            _print(*args, **kwargs)
+
+    builtins.print = _quiet_print
 from groq import Groq
 import time
 import speech_recognition as sr
@@ -16,6 +50,15 @@ import wave
 import pyautogui
 import audioop
 import re
+
+# Nepali text gets printed in debug lines. The default Windows console
+# encoding (cp1252) cannot encode Devanagari and would raise inside the voice
+# loop, so make printing lossy instead of fatal.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 # Add project root to path so agents/, connectors/, core/, vision/ are importable
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -300,6 +343,17 @@ def speak(text):
         pass
     print(f"SPEAKING: {text}")  # Debug
     try:
+        # Nepali (Devanagari) text: Windows SAPI has no Nepali voice, so use
+        # the neural voice in speech/tts.py. Returns False on any failure and
+        # we fall through to SAPI. Open palm still interrupts it.
+        try:
+            from speech import tts as _neural_tts
+            if _neural_tts.wants_neural(text) and _neural_tts.speak_neural(
+                    text, should_stop=lambda: stop_speaking_flag):
+                print("SPEECH DONE (neural)")
+                return
+        except Exception as _e:
+            print(f"NEURAL TTS ERROR: {_e}")
         import comtypes.client  # Windows COM interface
         sapi_speaker = comtypes.client.CreateObject("SAPI.SpVoice")
         sapi_speaker.Rate = 1  # Speed: -10 (slow) to 10 (fast)
@@ -308,13 +362,15 @@ def speak(text):
         # Async speech (1 = SVSFlagsAsync) so we can interrupt
         sapi_speaker.Speak(text, 1)
         
-        # Wait for speech to finish, but check stop flag
-        while sapi_speaker.Status.RunningState == 2:  # 2 = SRSEIsSpeaking
+        # Polling RunningState right after an async Speak reads 0 (not started
+        # yet), so this returned after 1.2 s of a 12.4 s reply and the mic
+        # opened while HOLO was still talking: the source of every echo.
+        # WaitUntilDone(100) waits up to 100 ms and is True only when audio ends.
+        while not sapi_speaker.WaitUntilDone(100):
             if stop_speaking_flag:
                 sapi_speaker.Speak("", 2)  # 2 = SVSFPurgeBeforeSpeak (stops speech)
                 print("SPEECH INTERRUPTED!")
                 break
-            time.sleep(0.1)  # Check every 100ms
             
         print("SPEECH DONE")  # Confirm it finished
     except Exception as e:
@@ -350,6 +406,18 @@ def stop_ai_speech():
     stop_speaking_flag = True
     print(">>> STOP SPEECH SIGNAL SENT <<<")
 
+def _answers_pending_confirmation(text):
+    """True when the brain is waiting for a yes/no and this utterance is one."""
+    try:
+        from brain.policy import is_yes, is_no
+        brain = getattr(orchestrator, "brain", None)
+        if brain is not None and brain.policy.get_pending("voice") is not None:
+            return is_yes(text) or is_no(text)
+    except Exception:
+        pass
+    return False
+
+
 class VoiceAssistantThread(threading.Thread):
     """
     Sequential state machine — the production pattern used by every working
@@ -383,6 +451,24 @@ class VoiceAssistantThread(threading.Thread):
             response_queue.put_nowait(payload)
         except queue.Full:
             pass
+
+    def transcribe_command(self, wav_path):
+        """Transcribe a full command. Tries hosted Whisper large-v3 first
+        (speech/stt.py: much better at Nepali, no GPU needed), then falls back
+        to the local model, which also keeps HoloDesk working offline.
+        The wake word never leaves the machine: it always uses the local model."""
+        try:
+            from speech.stt import transcribe_command as _cloud_transcribe
+            text = _cloud_transcribe(wav_path)
+            if text:
+                if HOLODESK_VOICE_DEBUG:
+                    print(f"[VOICE][debug] cloud stt: {text!r}")
+                # NOT _normalize_transcript: it keeps only a-z0-9 and would
+                # erase every Devanagari character.
+                return " ".join(text.split())
+        except Exception as e:
+            print(f"[VOICE] Cloud STT unavailable, using local Whisper: {e}")
+        return self.strip_fillers(self.transcribe_audio(wav_path))
 
     def transcribe_audio(self, wav_path):
         try:
@@ -576,6 +662,7 @@ class VoiceAssistantThread(threading.Thread):
                     voiced_chunks += 1
             if started and silence_count >= silence_chunks_needed:
                 break
+        self._speech_started_at = started_at   # read by the echo guard
         if not frames:
             return None
         # False-start guard: require enough real speech before we transcribe.
@@ -656,12 +743,17 @@ class VoiceAssistantThread(threading.Thread):
         "no", "nah", "nope", "nothing", "bye", "goodbye", "bye bye",
         "no thanks", "no thank you", "that's all", "that's it",
         "nevermind", "never mind", "i'm good", "all good", "i'm done",
+        # Nepali
+        "धन्यवाद", "पुग्यो", "भयो", "बाई", "पर्दैन", "केही छैन",
+        "dhanyabad", "pugyo", "bhayo", "pardaina",
     }
     EXIT_KEYWORDS = [
         "that's all", "that's it", "bye", "goodbye", "i'm done",
         "have a good day", "have a nice day", "good night",
         "thank you", "thanks", "see you later", "see you",
         "talk to you later", "take care",
+        "stop listening", "stop talking", "don't listen", "be quiet", "shut up",
+        "go to sleep", "chup", "चुप", "बस गर", "don't talk", "dont talk",
     ]
 
     CONVERSATION_WINDOW_SEC = 30
@@ -669,7 +761,10 @@ class VoiceAssistantThread(threading.Thread):
     FOLLOWUP_SILENCE_MS = 5000
 
     # Echo guard tuning — deliberately conservative so real user speech survives.
-    ECHO_LATENCY_WINDOW_SEC = 2.5   # only within this window after TTS end
+    # Measured at check time, which is after the 5 s follow-up silence wait plus
+    # ~1.5 s of STT, so 2.5 s rejected every echo before comparing the words.
+    ECHO_LATENCY_WINDOW_SEC = 12.0
+    ECHO_ONSET_GRACE_SEC = 1.0       # speech starting later than this after TTS end is the user
     ECHO_SIMILARITY_CUTOFF = 86      # rapidfuzz token_set_ratio, 0..100
     ECHO_PARTIAL_CUTOFF = 92         # partial_ratio for short echoes
     ECHO_MAX_WORDS_FOR_PARTIAL = 12  # long transcripts are almost never echoes
@@ -698,6 +793,13 @@ class VoiceAssistantThread(threading.Thread):
         latency = time.time() - tts_end_ts
         if latency > self.ECHO_LATENCY_WINDOW_SEC:
             return False
+        # An echo starts while HOLO is still audible. Speech that began after
+        # it finished is the user, even when it repeats HOLO's words: with the
+        # 12 s window alone, "open the first one" after "the first one or the
+        # second one?" scored 100 and was dropped.
+        started_at = getattr(self, "_speech_started_at", None)
+        if started_at is not None and started_at - tts_end_ts > self.ECHO_ONSET_GRACE_SEC:
+            return False
 
         if not _RAPIDFUZZ_AVAILABLE:
             # Fallback: only flag as echo if the transcribed text is contained
@@ -710,6 +812,7 @@ class VoiceAssistantThread(threading.Thread):
             return False
 
         if token_set >= self.ECHO_SIMILARITY_CUTOFF:
+            print(f"YOU: (ignored, own echo) {t[:60]}")
             print(f"[VOICE] Echo detected (sim={token_set}, lat={latency:.2f}s) — discarding: '{t[:60]}...'")
             return True
 
@@ -719,43 +822,114 @@ class VoiceAssistantThread(threading.Thread):
             except Exception:
                 partial = 0
             if partial >= self.ECHO_PARTIAL_CUTOFF:
+                print(f"YOU: (ignored, own echo) {t[:60]}")
                 print(f"[VOICE] Echo detected (partial={partial}, lat={latency:.2f}s) — discarding: '{t[:60]}...'")
                 return True
 
         return False
 
     def _is_exit_phrase(self, text):
-        t = text.lower().strip().rstrip(".!?,")
+        t = text.lower().replace("’", "'").strip().rstrip(".!?,")
         if t in self.EXIT_PHRASES_EXACT:
             return True
-        return any(kw in t for kw in self.EXIT_KEYWORDS)
+        # Ending on "stop" ("Y'all stop.", "Okay, don't listen. Stop.") ends the
+        # conversation; "stop the timer" ends on its object, so it stays a command.
+        words = "".join(c if c.isalnum() or c.isspace() else " " for c in t).split()
+        # "don't stop" / "never stop" asks for the opposite.
+        if words and words[-1] == "stop" and words[-2:-1] not in (["t"], ["dont"], ["not"], ["never"]):
+            return True
+        # Whole words in a short sentence only: as substrings, "see you" ended
+        # "can you see youtube" and "thank you" ended "thank you, now open gmail".
+        if len(words) > 6:
+            return False
+        norm = lambda s: " " + " ".join("".join(c if c.isalnum() or c.isspace() else " " for c in s).split()) + " "
+        said = norm(t)
+        return any(norm(kw) in said for kw in self.EXIT_KEYWORDS)
+
+    @staticmethod
+    def _strip_echo_prefix(text, tts_text=None):
+        """The mic catches HOLO's last words and then the user ("Would you like me
+        to click it? Yes, please click it."). The whole-line echo check keeps such
+        lines because they hold real speech, so cut the echoed head off instead."""
+        if tts_text is None:
+            tts_text, tts_end = read_tts_state()
+            if time.time() - tts_end > VoiceAssistantThread.ECHO_LATENCY_WINDOW_SEC:
+                return text
+        norm = lambda w: "".join(c for c in w.lower() if c.isalnum())
+        words = text.split()
+        heard = [norm(w) for w in words]
+        said = " " + " ".join(n for n in (norm(w) for w in (tts_text or "").split()) if n) + " "
+        # Match by content, not timing: speakers kept playing after speak()
+        # returned, so echoes began >1 s "after" HOLO finished and the onset
+        # check took them for the user ("Let me know.", "You can scroll through
+        # the results."). A 3+ word run copied verbatim from HOLO's last reply,
+        # from anywhere in it, is HOLO.
+        for k in range(len(heard), 2, -1):
+            if " " + " ".join(heard[:k]) + " " in said:
+                print(f"YOU: (dropped own echo) {' '.join(words[:k])}")
+                return " ".join(words[k:]).strip()
+        return text
 
     def _dispatch_and_speak(self, text):
         """Send command to main loop, wait for reply, speak it.
         Returns the reply dict or None on failure."""
+        text = self._strip_echo_prefix(text)
+        if not text:
+            return None
+        req_id = time.time()
         try:
-            command_queue.put_nowait({"type": "USER_COMMAND", "text": text, "source": "voice", "ts": time.time()})
+            command_queue.put_nowait({"type": "USER_COMMAND", "text": text, "source": "voice", "ts": req_id})
         except queue.Full:
             return None
 
-        print(f"[VOICE] Dispatched: '{text}' — waiting for response...")
-        try:
-            reply = voice_reply_queue.get(timeout=60)
-        except queue.Empty:
-            print("[VOICE] Timeout waiting for reply")
-            return None
+        print(f"YOU: {text}")
+        # Replies carry the id of the request they answer. Before, a slow task
+        # (Gmail compose) outlived the 60 s wait, its late answer was handed to
+        # the next question, and every reply after that was one request behind.
+        deadline = time.time() + 120
+        # Experimental, off by default: keep listening while HOLO works (it is
+        # silent then, so the mic is free) and pass what is heard to the running
+        # task: "stop", "no, the other one". Not yet tried on the real mic.
+        listen = os.getenv("HOLODESK_LISTEN_WHILE_WORKING", "0") == "1"
+        while True:
+            try:
+                reply = voice_reply_queue.get(timeout=1.0 if listen else max(0.1, deadline - time.time()))
+            except queue.Empty:
+                if listen and time.time() < deadline:
+                    self._hear_while_working(req_id)
+                    continue
+                print("HOLO: (still working on that; I'll skip its answer if it comes late)")
+                return None
+            if isinstance(reply, dict) and reply.get("id") not in (None, req_id):
+                print(f"HOLO: (skipped a late answer to an earlier request) {str(reply.get('text'))[:60]}")
+                continue
+            break
 
         if reply is None or (isinstance(reply, dict) and reply.get("text") is None):
             return None
 
         reply_text = reply["text"] if isinstance(reply, dict) else reply
 
-        print(f"[VOICE] Speaking: {reply_text[:60]}...")
+        print(f"HOLO: {reply_text}")
         self._last_ai_response = reply_text
         speak(reply_text)
         time.sleep(1.5)
         print("[VOICE] Speech done — mic safe")
         return reply
+
+    def _hear_while_working(self, started):
+        brain = getattr(orchestrator, "brain", None)
+        if brain is None or not brain.busy or time.time() - started < 4:
+            return
+        try:
+            with mic as source:
+                wav_path = self.record_with_vad(source, max_seconds=4.0, silence_ms=800)
+            text = self.transcribe_command(wav_path) if wav_path else ""
+            if text and len(text.split()) <= 12:
+                print(f"YOU (while it works): {text}")
+                brain.steer(text)
+        except Exception as e:
+            print(f"[VOICE] listening while working failed: {e}")
 
     def run(self):
         if not voice_available or mic is None:
@@ -780,12 +954,13 @@ class VoiceAssistantThread(threading.Thread):
                     self.push_state("IDLE")
                     continue
                 try:
-                    text = self.strip_fillers(self.transcribe_audio(wav_path))
+                    text = self.transcribe_command(wav_path)
                 finally:
                     if os.path.exists(wav_path):
                         os.unlink(wav_path)
 
-                if not text or len(text.split()) < 2:
+                if not text or (len(text.split()) < 2
+                                and not _answers_pending_confirmation(text)):
                     self.push_state("IDLE")
                     continue
 
@@ -814,19 +989,32 @@ class VoiceAssistantThread(threading.Thread):
 
                     self.push_state("PROCESSING")
                     try:
-                        followup_text = self.strip_fillers(
-                            self.transcribe_audio(followup_wav)
-                        )
+                        followup_text = self.transcribe_command(followup_wav)
                     finally:
                         if os.path.exists(followup_wav):
                             os.unlink(followup_wav)
 
+                    # Strip here, not only at dispatch: a line that is all echo
+                    # must keep the conversation open, and dispatch's None ends it.
+                    followup_text = self._strip_echo_prefix(followup_text or "")
                     if not followup_text:
                         continue
 
                     print(f"[VOICE] Follow-up heard: '{followup_text}'")
 
+                    # A one-word "yes" / "cancel" / "हुन्छ" answering a pending
+                    # confirmation must reach the brain. Without this it would
+                    # be dropped by the two-word minimum below, or "no" would
+                    # be read as "end the conversation".
+                    if _answers_pending_confirmation(followup_text):
+                        result = self._dispatch_and_speak(followup_text)
+                        if result is None:
+                            break
+                        conversation_end = time.time() + self.CONVERSATION_WINDOW_SEC
+                        continue
+
                     if self._is_exit_phrase(followup_text):
+                        print(f"YOU: {followup_text}   (ended the conversation)")
                         speak("Alright, I'm here if you need me.")
                         break
 
@@ -918,13 +1106,15 @@ while running :
     # 1 Handles events ( like closing the window) 
     # this checks : did the user click the X button to close the window? if yes, stop the loop. 
     for event in pygame.event.get():
-        if event.type == pygame.QUIT: 
-            running = False 
+        if event.type == pygame.QUIT:
+            # An unexplained shutdown mid-session was invisible in quiet mode.
+            print("EXIT: window closed (pygame QUIT event)")
+            running = False
 
         # ===== STEP 6: ESC KEY TO EXIT (no title bar = no X button!) =====
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:  # ESC key pressed
-                print("ESC pressed - Exiting HoloDesk...")
+                print("EXIT: ESC pressed")
                 running = False
 
         # 2 Press spacebar to toggle voice command (still works as backup)
@@ -966,6 +1156,11 @@ while running :
             if is_ai_speaking:
                 stop_ai_speech()
                 print("[GESTURE] OPEN_PALM — speech stopped")
+            # Also stops a task that is still running: the loop ends between steps.
+            _brain = getattr(orchestrator, "brain", None)
+            if _brain is not None and _brain.busy:
+                _brain.steer("stop")
+                print("[GESTURE] OPEN_PALM — asked the running task to stop")
             open_palm_cooldown = 15   # 0.5s at 30fps
 
     except queue.Empty:
@@ -1193,3 +1388,6 @@ voice_thread.running = False
 camera_thread.stop()
 vision_thread.stop()
 pygame.quit()
+# A closed overlay left python.exe alive holding ~870 MB (a worker thread kept
+# the process up), and the next start died with "mkl_malloc: failed to allocate".
+os._exit(0)
