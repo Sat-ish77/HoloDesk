@@ -32,10 +32,26 @@ def compose(page) -> dict[str, Any]:
     return result
 
 
-def fill_recipient(page, recipient: str) -> dict[str, Any]:
-    result = pw.type_into(page, recipient, label="To")
+# Live timing: label "To" timed out after 8 s on every compose (26 s, then a slow
+# recovery loop). The page map names the field "To recipients".
+TO = 'input[aria-label="To recipients"]'
+
+
+def compose_box(page):
+    """The New Message window, so checks don't read inbox rows behind it
+    (live: 'recipients' came back as notification@email.meta.com and Temu)."""
+    return page.locator('div[role="dialog"]').filter(has=page.locator(SUBJECT)).last
+
+
+def type_to(page, text: str) -> dict[str, Any]:
+    result = _fill(page, TO, text)
     if not result["success"]:
-        result = pw.type_into(page, recipient, role="combobox", name="To")
+        result = pw.type_into(page, text, label="To", timeout_ms=2000)
+    return result
+
+
+def fill_recipient(page, recipient: str) -> dict[str, Any]:
+    result = type_to(page, recipient)
     if not result["success"]:
         return result
     # A typed name is not an address: pick Gmail's contact suggestion so a chip forms.

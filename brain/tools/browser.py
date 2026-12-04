@@ -443,15 +443,18 @@ def _gmail_draft(page) -> dict:
     """The open draft as Gmail shows it: recipients, subject, body."""
     pw = _pw()
     draft = {"to": [], "subject": "", "body": "", "compose": False}
-    try:
-        chips = page.locator("[email]")      # UNVERIFIED: recipient chips carry the address
-        draft["to"] = list(dict.fromkeys(chips.nth(i).get_attribute("email") for i in range(min(chips.count(), 10))))
-        from browser.sites import gmail
-        if gmail.compose_open(page):
+    from browser.sites import gmail
+    if gmail.compose_open(page):        # read only inside the New Message window
+        try:
+            box = gmail.compose_box(page)
+            chips = box.locator("[email]")      # UNVERIFIED: recipient chips carry the address
+            draft["to"] = list(dict.fromkeys(chips.nth(i).get_attribute("email") for i in range(min(chips.count(), 10))))
             draft["compose"] = True
-            draft["subject"] = page.locator(gmail.SUBJECT).first.input_value()
-    except Exception:
-        pass
+            draft["subject"] = box.locator(gmail.SUBJECT).first.input_value()
+            draft["body"] = box.locator(gmail.BODY).first.inner_text(timeout=2000).strip()
+            return draft
+        except Exception:
+            pass
     draft["body"] = (pw.read_text(page, label="Message Body", timeout_ms=2000).get("text") or "").strip()
     return draft
 
@@ -477,7 +480,7 @@ def gmail_compose(args: dict, ctx: ToolContext) -> dict:
         problems = []
         if to:
             if "@" in to:
-                filled = pw.type_into(page, to, label="To")
+                filled = gmail.type_to(page, to)
                 page.keyboard.press("Enter")
             else:
                 filled = gmail.fill_recipient(page, to)     # types the name and picks Gmail's suggestion

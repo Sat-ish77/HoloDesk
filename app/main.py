@@ -757,6 +757,26 @@ class VoiceAssistantThread(threading.Thread):
     ]
 
     CONVERSATION_WINDOW_SEC = 30
+    # Continuous mode: after a command finishes, keep listening with no time limit
+    # instead of going idle; only an exit phrase ("stop", "that's all") or ESC ends it.
+    CONTINUOUS = os.getenv("HOLODESK_CONTINUOUS", "1") == "1"
+    _THEN = re.compile(r",?\s+\b(?:and then|after that)\b\s+", re.I)
+
+    @classmethod
+    def _split_commands(cls, text):
+        """'open notepad and then search MCP' -> two commands run in order. A bare
+        'then' is not split on: it is common inside one request ('see you then')."""
+        parts = [p.strip(" ,.") for p in cls._THEN.split(text or "")]
+        return [p for p in parts if p] if all(len(p.split()) >= 2 for p in parts if p) else [text]
+
+    def _run_commands(self, text):
+        """Runs each queued command in order; returns the last reply (None if one failed)."""
+        result = None
+        for command in self._split_commands(text):
+            result = self._dispatch_and_speak(command)
+            if result is None and not self.CONTINUOUS:
+                break
+        return result
     FOLLOWUP_LISTEN_SEC = 45.0
     FOLLOWUP_SILENCE_MS = 5000
 
@@ -965,8 +985,8 @@ class VoiceAssistantThread(threading.Thread):
                     continue
 
                 # --- DISPATCH, SPEAK, then CONVERSATION WINDOW ---
-                result = self._dispatch_and_speak(text)
-                if result is None:
+                result = self._run_commands(text)
+                if result is None and not self.CONTINUOUS:
                     self.push_state("IDLE")
                     continue
 
@@ -974,7 +994,7 @@ class VoiceAssistantThread(threading.Thread):
                 # Loop listening for follow-ups. Each record_with_vad call
                 # listens for up to 5s. If the user stays silent for the
                 # full 15s window, conversation ends naturally.
-                conversation_end = time.time() + self.CONVERSATION_WINDOW_SEC
+                conversation_end = float("inf") if self.CONTINUOUS else time.time() + self.CONVERSATION_WINDOW_SEC
                 while time.time() < conversation_end and self.running:
                     self.push_state("IDLE")
                     with mic as source:
@@ -1024,11 +1044,12 @@ class VoiceAssistantThread(threading.Thread):
                     if self._is_echo_of_ai(followup_text):
                         continue
 
-                    result = self._dispatch_and_speak(followup_text)
-                    if result is None:
+                    result = self._run_commands(followup_text)
+                    if result is None and not self.CONTINUOUS:
                         break
                     # Reset the window — each exchange gets another 15s
-                    conversation_end = time.time() + self.CONVERSATION_WINDOW_SEC
+                    if not self.CONTINUOUS:
+                        conversation_end = time.time() + self.CONVERSATION_WINDOW_SEC
 
                 self.push_state("IDLE")
 

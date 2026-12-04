@@ -7,7 +7,7 @@ from PIL import Image
 from brain.policy import Risk
 from brain.tools import ui
 from brain.tools.registry import Tool, ToolContext, ToolError
-from tests.helpers import call, make_engine, say
+from helpers import call, make_engine, say
 
 CTX = ToolContext(source="text")
 

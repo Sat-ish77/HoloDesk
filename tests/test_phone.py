@@ -5,7 +5,7 @@ import time
 from types import SimpleNamespace
 
 from remote.phone import CallSchedule, TwilioPhone
-from tests.helpers import call, make_engine, say
+from helpers import call, make_engine, say
 
 HOLD = "https://handler.twilio.com/twiml/EHhold"
 
