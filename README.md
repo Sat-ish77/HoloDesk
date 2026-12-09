@@ -1,185 +1,164 @@
-# 🧠 HoloDesk
+# HoloDesk
 
-**A gesture-controlled multimodal AI desktop assistant** *(learning project)*
+**A transparent, always-on-top AI overlay for Windows, driven by hand gestures and voice.**
 
----
+HoloDesk floats above every app. Wave a peace sign to talk to it, point to move the cursor, give a thumbs-up to scroll, and ask it what's on your screen. It runs on a regular laptop: **no GPU required**.
 
-## What is HoloDesk?
-
-HoloDesk is an experimental desktop AI assistant that explores new ways of interacting with computers using:
-
-- **Hand gestures** (via webcam + computer vision)
-- **Voice commands** (speech-to-text with Whisper)
-- **AI reasoning** (LLM-powered responses via Groq)
-- **Desktop automation** (control apps, scroll, open/close windows)
-
-Instead of traditional mouse-and-keyboard input, HoloDesk focuses on **human-computer interaction** where gestures and speech drive on-screen actions.
-
-This project was built **incrementally from scratch** as a learning journey into computer vision, real-time systems, and AI integration.
+![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Platform: Windows](https://img.shields.io/badge/platform-Windows-blue) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-yellow)
 
 ---
 
-## Core Features (Working)
+## Features
 
-| Feature | Description |
-|---------|-------------|
-| ✋ **Hand Cursor** | Move cursor with your index finger |
-| 🤏 **Pinch to Grab** | Pinch gesture to grab and drag on-screen objects |
-| ✌️ **V-Gesture Voice** | Show peace sign → speak command → auto off |
-| 🎙️ **Voice Commands** | "scroll down", "open chrome", "change color", etc. |
-| 🧠 **AI Conversations** | Ask anything - powered by Groq LLM (Llama 3.1) |
-| 👍👎 **Toggle Scroll** | Thumbs up/down ONCE = continuous scrolling |
-| ✋ **Open Palm Stop** | Stop scrolling OR stop AI speech instantly |
-| 🖥️ **App Control** | Open Chrome, Notepad, Facebook, YouTube, Netflix |
-| 🔊 **Interruptible TTS** | AI speaks - but you can stop it with palm! |
-| 👻 **Transparent Overlay** | See-through window that floats above all apps |
-
----
-
-## Development Progress
-
-| Step | Status | Description |
-|------|--------|-------------|
-| Step 0 | ✅ Done | Desktop window, webcam feed, FPS display |
-| Step 1 | ✅ Done | Hand tracking → cursor follows index finger |
-| Step 2 | ✅ Done | Pinch gesture → grab & drag virtual card |
-| Step 3 | ✅ Done | Voice commands with Whisper STT + Windows SAPI TTS |
-| Step 4 | ✅ Done | AI agent integration (Groq LLM API) |
-| Step 5 | ✅ Done | Desktop control (scroll, apps, gesture activation) |
-| Step 5.5 | ✅ Done | Simplified: V-gesture voice, toggle scroll, palm stop |
-| Step 6 | ✅ Done | Transparent overlay - always-on-top, see-through window |
+| | Feature | How it works |
+|---|---|---|
+| ✋ | **Hand cursor** | MediaPipe tracks 21 hand landmarks; your index finger drives the cursor |
+| ✌️ | **Gesture-activated voice** | Peace sign → speak once → mic turns off (no always-on listening) |
+| 🎙️ | **Local speech-to-text** | `faster-whisper` on CPU, with auto-gain and VAD tuning; optional Moonshine fallback |
+| 🧠 | **AI chat** | Anything that isn't a command goes to an LLM via Groq |
+| 👁️ | **Screen vision** | "What's on my screen?", "explain this error", "explain this code" → GPT-4o Vision |
+| 🖥️ | **Desktop tasks** | Open apps and sites, timers, weather, screenshots, window control, shutdown/restart |
+| 🧭 | **Multi-intent orchestrator** | One command can trigger several agents, run in parallel when it makes sense |
+| 📊 | **Habit memory + morning briefing** | Optional background logger records app usage locally; HoloDesk narrates a briefing on startup |
+| 🔊 | **Interruptible speech** | Windows SAPI TTS; an open palm stops it instantly |
+| 👻 | **Transparent overlay** | Color-key transparency via `pywin32`, always on top |
 
 ---
 
-## Future Roadmap
+## Quick start
 
-| Feature | Description |
-|---------|-------------|
-| 🔐 **User Authentication** | Email signup + OTP verification |
-| 👤 **Face Recognition** | Login with face detection |
-| ♿ **Accessibility Mode** | Full voice-only or gesture-only operation |
-| 🌐 **Multi-language** | Support for non-English speakers |
-| 📊 **Screen Analysis** | AI describes what's on screen (for visually impaired) |
-| 💾 **Session Storage** | Save conversations and preferences |
+> **Requirements:** Windows 10/11, Python 3.11+, a webcam and a microphone.
 
----
-
-## Tech Stack
-
-| Technology | Purpose |
-|------------|---------|
-| **Python** | Core programming language |
-| **Pygame** | Real-time UI rendering & game loop |
-| **OpenCV** | Webcam access & image processing |
-| **MediaPipe** | Hand landmark detection (21 points) |
-| **faster-whisper** | Local speech-to-text (OpenAI Whisper) |
-| **Windows SAPI** | Text-to-speech output |
-| **Groq API** | LLM reasoning (Llama 3.1 70B) |
-| **PyAutoGUI** | Desktop automation (scroll, click, hotkeys) |
-| **pywin32** | Windows API for transparent, always-on-top window |
-
----
-
-## Why This Project?
-
-This project was built to **learn by doing**, focusing on:
-
-- 👁️ **Computer Vision** fundamentals (hand tracking, gesture recognition)
-- 🔄 **Real-time Programming** (event loops, state machines, threading)
-- 🤖 **Multimodal AI** (vision + speech + reasoning working together)
-- 🏗️ **System Design** (clean architecture, incremental development)
-
-Rather than optimizing for production, the goal is **deep understanding**.
-
----
-
-## How to Run
-
-```bash
-# Clone the repository
+```powershell
 git clone https://github.com/Sat-ish77/HoloDesk.git
 cd HoloDesk
 
-# Install dependencies
-pip install -r requirements.txt
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirement.txt
 
-# Add your Groq API key to .env file
-# GROQ_API_KEY=your_key_here
-
-# Run the application
+copy .env.example .env      # then add your keys
 python app/main.py
 ```
 
-### Controls
+Run from a terminal, not an IDE debug button (debugpy can drop the connection and crash the overlay).
 
-| Input | Action |
-|-------|--------|
-| ✌️ **V-Gesture (peace sign)** | Start voice command (auto-off after) |
-| 🤏 Pinch | Grab/release objects |
-| 👍 Thumbs Up (once) | START scrolling up |
-| 👎 Thumbs Down (once) | START scrolling down |
-| ✋ **Open Palm** | STOP scrolling / STOP AI speech |
+Optional:
 
-### Voice Commands
-
-- `"stop"` - Stop scrolling
-- `"hello"` - Greeting
-- `"change color to [red/blue/green/purple/yellow]"` - Change card color
-- `"reset"` - Reset card position and color
-- `"scroll up/down"` - Scroll the active window
-- `"open chrome/notepad/facebook/youtube/netflix"` - Launch apps
-- `"close window"` - Close current window (Alt+F4)
-- `"minimize"` - Minimize all windows
-- `"[any question]"` - Ask AI anything!
-
----
-
-## Project Structure
-
-```
-holodesk/
-├── app/
-│   └── main.py          # Main application (all current logic)
-├── vision/              # (Future) Computer vision modules
-├── ui/                  # (Future) UI components
-├── audio/               # (Future) Audio processing
-├── storage/             # (Future) Data persistence
-├── .env                 # API keys (not in git)
-├── .gitignore
-├── requirements.txt
-├── README.md
-└── PROJECT_STATE.md     # Detailed development notes
+```powershell
+python app/main.py --demo   # seeds 14 days of sample usage data so the briefing has something to say
+python start_logger.py      # background app-usage logger that feeds the habit memory
 ```
 
+### API keys
+
+| Variable | Used for | Required? |
+|---|---|---|
+| `GROQ_API_KEY` | Chat + morning briefing | Yes ([free tier](https://console.groq.com)) |
+| `OPENAI_API_KEY` | Screen vision (GPT-4o) | Only for screen features; falls back gracefully if missing |
+
+### Voice tuning (optional `.env` settings)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `HOLODESK_VOICE_DEBUG` | `0` | Print RMS / VAD / Whisper confidence logs |
+| `HOLODESK_AUTO_GAIN` | `1` | Normalize quiet microphones |
+| `HOLODESK_AUTO_GAIN_TARGET_RMS` | `220` | Target loudness for auto-gain |
+| `HOLODESK_INPUT_GAIN` | `1.0` | Manual gain multiplier |
+| `HOLODESK_VAD_START_THRESHOLD` | `240` | Energy needed to start recording |
+| `HOLODESK_WHISPER_NO_SPEECH_THRESHOLD` | `0.55` | Reject silence/noise transcripts |
+| `ENABLE_MOONSHINE_FALLBACK` | `0` | Use Moonshine when Whisper is unsure (needs `MOONSHINE_MODEL_PATH`) |
+
 ---
 
-## Lessons Learned
+## Controls
 
-Key concepts explored in this project:
+### Gestures
 
-1. **Threading** - Running voice recognition without freezing UI
-2. **State Machines** - Managing IDLE/HOVER/GRAB states for interactions
-3. **Coordinate Systems** - Transforming hand positions to screen coordinates
-4. **API Integration** - Connecting to LLM services for AI responses
-5. **Desktop Automation** - Controlling OS-level actions from Python
-6. **Toggle States** - Scroll mode persists until palm stop
-7. **Async Speech** - Interruptible text-to-speech using Windows SAPI
-8. **Gesture Recognition** - V-gesture, thumbs up/down, open palm
-9. **UX Iteration** - Learned that "always-on mic" causes more problems than it solves!
+| Gesture | Action |
+|---|---|
+| ✌️ Peace sign | Start a voice command (single use) |
+| 🤏 Pinch | Grab / drag |
+| 👍 Thumbs up (once) | Start scrolling up (stays on) |
+| 👎 Thumbs down (once) | Start scrolling down (stays on) |
+| ✋ Open palm | Stop scrolling **and** stop AI speech |
+
+### Example voice commands
+
+- "What's on my screen?" / "Explain this error" / "Explain this code"
+- "Open Chrome" / "Open YouTube" / "Open notepad"
+- "Set a timer for 10 minutes" / "What's the weather?"
+- "Take a screenshot" / "Close window" / "Minimize"
+- "Scroll down" / "Stop"
+- Anything else → AI answers out loud
 
 ---
 
-## Author
+## Architecture
 
-Built as a **personal learning project**, with AI tools used as assistants for exploration and iteration.
+```
+ Webcam ──► core/camera_thread ──► core/vision_thread ──► vision/gesture_detector
+                                                               │
+ Mic ──► VAD + auto-gain ──► faster-whisper (CPU) ◄────────────┘ (peace sign starts listening)
+                                   │
+                                   ▼
+                        core/queues.command_queue
+                                   │
+                                   ▼
+                       agents/orchestrator  (intent detection, parallel dispatch)
+            ┌──────────────┬───────────────┬────────────────┬─────────────────┐
+            ▼              ▼               ▼                ▼
+       task_agent     screen_agent     chat_agent      memory_agent
+     (apps, timers,   (GPT-4o vision)   (Groq LLM)     (SQLite habits,
+      web, system)                                      morning briefing)
+                                   │
+                                   ▼
+                    voice_reply_queue ──► SAPI TTS + Pygame overlay
+```
 
-The focus is on **understanding system design**, not writing every line manually from memory.
+```
+HoloDesk/
+├── app/            # main.py (overlay + voice loop), startup.py (briefing, --demo seeding)
+├── agents/         # orchestrator, task, screen, chat, memory, morning_briefing
+├── connectors/     # Groq and OpenAI clients
+├── core/           # camera/vision threads, shared queues
+├── vision/         # gesture detection
+├── storage/        # thread-safe SQLite wrapper + schema
+├── start_logger.py # standalone habit logger
+└── PROJECT_STATE.md  # detailed build log and design decisions
+```
+
+All usage data stays local in `data/holodesk.db` (git-ignored). Screen vision applies a privacy blocklist before any screenshot leaves your machine.
+
+---
+
+## Roadmap
+
+- [ ] Phone remote control (text/voice from your phone → actions on the laptop)
+- [ ] Outbound briefing calls (Twilio)
+- [ ] Nepali language understanding
+- [ ] Browser automation agent (Playwright)
+- [ ] Slide-in chat panel UI
+- [ ] Cross-platform support (macOS/Linux)
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Good places to start:
+
+- Gesture accuracy in different lighting conditions
+- New task-agent intents (see `agents/orchestrator.py` → `_detect_intents`)
+- Making the overlay work on macOS/Linux
+
+Please open an issue first for larger changes. Never commit `.env` or anything in `data/`.
 
 ---
 
 ## Acknowledgments
 
-- [MediaPipe](https://mediapipe.dev/) - Google's hand tracking
-- [faster-whisper](https://github.com/guillaumekln/faster-whisper) - Optimized Whisper
-- [Groq](https://groq.com/) - Fast LLM inference
-- [Pygame](https://www.pygame.org/) - Python game development
+[MediaPipe](https://developers.google.com/mediapipe) · [faster-whisper](https://github.com/SYSTRAN/faster-whisper) · [Groq](https://groq.com/) · [Pygame](https://www.pygame.org/) · [OpenAI](https://platform.openai.com/)
+
+## License
+
+[MIT](LICENSE) © 2026 Satish Wagle
