@@ -146,3 +146,15 @@ def test_open_app_waits_for_the_window_and_brings_it_to_the_front(monkeypatch):
     open_app, _ = desktop.make_app_tools(lambda: launched)
     out = open_app({"name": "notepad"}, None)
     assert focused == [3] and out["in_front"] and out["window"] == "Untitled - Notepad"    # the new one, not notes.txt
+
+
+def test_a_floating_helper_is_not_the_window_the_user_works_in(monkeypatch):
+    win32gui = pytest.importorskip("win32gui")
+    from brain.tools import desktop, ui
+    monkeypatch.setattr(desktop, "_visible_windows", lambda: [(1, "Grammarly"), (2, "Settings - Google Chrome")])
+    monkeypatch.setattr(win32gui, "IsIconic", lambda hwnd: False)
+    monkeypatch.setattr(win32gui, "GetWindowLong", lambda hwnd, index: 0x8 if hwnd == 1 else 0)     # 0x8: always on top
+    monkeypatch.setattr(win32gui, "GetForegroundWindow", lambda: 2)
+    assert ui._work_window() == (2, "Settings - Google Chrome")
+    monkeypatch.setattr(win32gui, "GetForegroundWindow", lambda: 1)                                  # really using it
+    assert ui._work_window() == (1, "Grammarly")

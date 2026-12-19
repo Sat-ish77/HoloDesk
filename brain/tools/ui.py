@@ -44,11 +44,16 @@ _SHOT: dict = {"screen": None, "size": (0, 0), "print": b""}
 # ---------------------------------------------------------------- which window
 def _work_window() -> tuple[int, str] | None:
     """The window the user is working in: the topmost visible one that is not
-    the HoloDesk overlay (which holds the focus whenever the user talks)."""
+    the HoloDesk overlay (which holds the focus whenever the user talks), nor
+    another always-on-top helper: Grammarly's floating button hid the page
+    from the page map, and forms were filled by guessing pixels."""
     try:
+        import win32con
         import win32gui
+        front = win32gui.GetForegroundWindow()
         for hwnd, title in desktop._visible_windows():      # EnumWindows yields top to bottom
-            if not win32gui.IsIconic(hwnd):
+            floating = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST
+            if not win32gui.IsIconic(hwnd) and (hwnd == front or not floating):
                 return hwnd, title
     except Exception:
         pass
