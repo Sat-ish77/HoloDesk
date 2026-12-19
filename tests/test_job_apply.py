@@ -10,13 +10,14 @@ from remote.job_apply import JobApply
 
 FORM = """<form onsubmit="event.preventDefault(); document.body.innerHTML = window.broken ? 'Please solve the captcha' : 'Thank you for applying!'; window.sent = 1">
 <label>Full name * <input id=name required></label><label>Email * <input id=email type=email required></label>
-<label>Resume <input type=file id=cv></label><label>Cover letter <input type=file id=cl></label>
+<label>Attach <input type=file id=cv></label><label>Attach <input type=file id=cover_letter></label>
 <label>State <select><option></option><option>Texas</option><option>Ohio</option></select></label>
 <fieldset><legend>Can you relocate?</legend><label><input type=radio name=r value=1>Yes</label><label><input type=radio name=r value=0>No</label></fieldset>
+<div class="x-control"><label for=eth>Ethnicity</label><input id=eth role=combobox></div><div role=option>East Asian</div><div role=option>South Asian</div>
 <label>Social Security Number <input id=ssn></label><label>Visa status <input id=visa></label>
 <button type=submit>Submit application</button></form>"""
 ELEVATE = """<button onclick="fetch('/prep')">Prepare application</button><button onclick="fetch('/mark').then(() => 0)">Mark applied</button>
-<a download="resume.pdf" href="data:application/pdf,x" id=dl></a><button onclick="dl.click()">Resume PDF</button>
+<button onclick="fetch('/api/7/resume.pdf')">Resume PDF</button>
 <script>const p = location.pathname; if (location.search) fetch('/api/jobs/search?role=Data+Engineer&x=1').then(() => fetch('/api/jobs/search' + location.search + '&x=1')); fetch(p === '/job' ? '/api/jobs/feed' : p.includes('profile') ? '/api/ats/profile' : '/api/jobs/7/workspace')</script>"""
 
 
@@ -28,6 +29,8 @@ def rig(chromium, tmp_path, monkeypatch):
 
     def elevate(route):
         path = route.request.url.split(".org")[-1]
+        if path.endswith("resume.pdf"):
+            return route.fulfill(content_type="application/pdf", body=draft.get("pdf", "%PDF-1.7 my resume"))
         if path == "/mark":
             draft["status"] = "submitted"
         data = ({"jobs": [{"id": 7, "title": "Data Analyst", "company": "Acme", "overall_score": 91, "autofill": "blocked"}, *([{"id": 8, "title": "Found", "company": "B", "autofill": "supported"}] if "role=data+analyst" in path else [])]} if "feed" in path or "search" in path
@@ -46,7 +49,7 @@ def rig(chromium, tmp_path, monkeypatch):
         asked.append(json.loads(messages[1]["content"]))
         ids = {f["label"]: f["id"] for f in asked[-1]["fields"]}
         return LLMResponse(content="```json\n" + json.dumps({ids["Full name *"]: "Sam Lee", ids["Email *"]: "sam@x.com",
-                                                              ids["State"]: "Texas", ids["Can you relocate?"]: "yes"}) + "\n```")
+                                                              ids["State"]: "Texas", ids["Ethnicity"]: "Asian", ids["Can you relocate?"]: "yes"}) + "\n```")
     engine.backend.chat = chat
     sent, photos = [], []
     flow = JobApply(engine, lambda c, t: sent.append(t), lambda c, path, caption="": photos.append(path), on_page=lambda job: job(page))
@@ -113,3 +116,18 @@ def test_a_search_lists_fillable_jobs_first(rig):
     flow, sent, *_ = rig
     flow.handle(1, "/jobs data analyst")
     assert sent[-1].index("Found at B") < sent[-1].index("Data Analyst at Acme") and "apply by hand" in sent[-1]
+
+
+def test_an_empty_resume_is_never_attached_and_a_lost_one_blocks_the_submit(rig):
+    # Live: a 0 byte resume.pdf went to the form, and the preview did not say so.
+    flow, sent, photos, draft, _ = rig
+    number = preview(flow)
+    assert (next(photo for photo in photos) and "Resume file: resume.pdf" in sent[-1]) and "Asian" not in sent[-1]
+    assert flow._form.evaluate("document.getElementById('cover_letter').files.length") == 0
+    flow._form.evaluate("document.getElementById('cv').value = ''")
+    flow.handle(1, f"/submit_{number}")                          # changed: shown again
+    flow.handle(1, f"/submit_{flow.ready['number']}")
+    assert "Still empty: Resume file" in sent[-1] and not flow._form.evaluate("window.sent")
+    draft["pdf"] = ""
+    flow.handle(1, "/apply_1")
+    assert "usable resume PDF" in sent[-1]

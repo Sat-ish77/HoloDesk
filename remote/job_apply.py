@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 BASE = "https://www.elevateuapp.org"
 OUT = Path(__file__).resolve().parent.parent / "data" / "applications"
 PREVIEW_VALID_SEC = 1800
+RESUME = "resume.pdf"
 _numbers = itertools.count(int(time.time()) % 90000 + 10000)      # as in code_bridge: an old tap must not match
 
 _SUBMIT = re.compile(r"^\s*(submit|submit (my |your )?application|send application|apply|apply now)\s*$", re.I)
@@ -64,13 +65,14 @@ _SCAN = r"""() => {
       continue;
     }
     const combo = e.getAttribute('role') === 'combobox';
-    const name = label(e);
+    // Greenhouse labels the resume and the cover letter both "Attach"; only the id tells them apart.
+    const name = type === 'file' ? `${label(e)} ${e.id} ${e.name}`.trim() : label(e);
     out.push({id, type: combo ? 'combobox' : type, label: name,
       required: e.required || e.getAttribute('aria-required') === 'true' || /\*\s*$/.test(name),
       options: type === 'select' ? [...e.options].map(text).filter(Boolean).slice(0, 80) : [],
       value: type === 'checkbox' ? (e.checked ? 'yes' : '') : type === 'file' ? (e.files[0] ? e.files[0].name : '')
         : type === 'select' ? (e.value ? text(e.selectedOptions[0]) : '')
-        : combo ? (e.value || text((e.closest('[class*=control]') || e).querySelector('[class*=single-value]'))) : e.value});
+        : combo ? (e.value || [...(e.closest('[class*=control]') || e).querySelectorAll('[class*=single-value], [class*=multi-value__label]')].map(text).join(', ')) : e.value});
   }
   return out;
 }"""
@@ -155,14 +157,32 @@ def fill_one(frame, field: dict, value: str) -> None:
         at.click(timeout=5000)
         at.fill(value, timeout=5000)
         frame.page.wait_for_timeout(1200)
-        option = frame.get_by_role("option").filter(has_text=re.compile(re.escape(value), re.I))
-        if option.count():
-            option.first.click(timeout=5000)
+        options = frame.get_by_role("option")
+        texts = [" ".join(t.split()).lower() for t in options.all_inner_texts()]
+        # Never "contains": the saved "Asian" was answered as "East Asian".
+        same = [i for i, t in enumerate(texts) if t == value.lower()]
+        starts = [i for i, t in enumerate(texts) if t.startswith(value.lower())]
+        if not same and (len(starts) == 1 or re.search(r"location|city|country", field["label"], re.I)):
+            same = starts
+        if same:
+            options.nth(same[0]).click(timeout=5000)
         else:                                   # a typed word that is not a choice is not an answer
             at.fill("", timeout=5000)
             frame.page.keyboard.press("Escape")
     else:
         at.fill(value, timeout=5000)
+
+
+def attached(frame) -> bool:
+    """The form shows our resume: in the file box, or by name once it is uploaded."""
+    return bool(frame.evaluate("""name => [...document.querySelectorAll('input[type=file]')].some(e => e.files[0] && e.files[0].name === name)
+        || document.body.innerText.includes(name)""", RESUME))
+
+
+def filled_form(frame) -> list[dict]:
+    """What would be sent. The resume is its own line, so a failed upload blocks the submit."""
+    return [{"label": "Resume file", "value": RESUME if attached(frame) else "", "required": True}] + [
+        f for f in scan(frame) if f["value"] != RESUME]
 
 
 def fill(frame, fields: list[dict], answers: dict, resume: Path) -> None:
@@ -171,7 +191,10 @@ def fill(frame, fields: list[dict], answers: dict, resume: Path) -> None:
             if field["type"] == "file":
                 if not re.search(r"cover|transcript|portfolio|photo|writing sample", field["label"], re.I):
                     frame.locator(f"[data-hd='{field['id']}']").set_input_files(str(resume))
-                    frame.page.wait_for_timeout(1500)
+                    for _ in range(30):                 # the employer's site uploads it first
+                        frame.page.wait_for_timeout(500)
+                        if attached(frame):
+                            break
             elif not field["value"] and str(answers.get(field["id"]) or "").strip():
                 fill_one(frame, field, str(answers[field["id"]]).strip())
         except Exception as e:                  # shown as empty in the preview
@@ -345,10 +368,14 @@ class JobApply:
         def documents(page):
             load(page, f"/job/{job_id}", "/workspace")
             page.wait_for_timeout(1000)
-            with page.expect_download(timeout=45000) as got:
+            # From the page's own request: saving its download gave an empty file in the real Chrome.
+            with page.expect_response(lambda r: RESUME in r.url and r.request.method != "OPTIONS", timeout=45000) as got:
                 if not click_named(page, "Resume PDF"):
                     raise ApplyError("ElevateU shows no resume PDF for this job.")
-            got.value.save_as(str(folder / "resume.pdf"))
+            pdf = got.value.body()
+            if not pdf.startswith(b"%PDF"):
+                raise ApplyError("ElevateU did not give me a usable resume PDF. Try /apply again in a minute.")
+            (folder / RESUME).write_bytes(pdf)
             saved = load(page, "/job/application-profile", "/ats/profile").get("profile") or {}
             return {k: v for k, v in saved.items() if v not in (None, "", [], {}) and not k.endswith(("_id", "_at"))}
         facts = self._on_page(documents, 120)
@@ -357,7 +384,7 @@ class JobApply:
         answers = choose_answers(self.engine.backend, fields, facts, job)
         if self.engine.policy.halted:
             raise ApplyError("Stopped.")
-        self._on_page(lambda p: fill(form_frame(self._form), fields, answers, folder / "resume.pdf"), 150)
+        self._on_page(lambda p: fill(form_frame(self._form), fields, answers, folder / RESUME), 150)
         self._preview(chat_id, job)
 
     def _preview(self, chat_id: int, job: dict) -> None:
@@ -366,7 +393,7 @@ class JobApply:
         picture = OUT / f"preview_{number}.png"
 
         def look(_):
-            found = scan(form_frame(self._form))
+            found = filled_form(form_frame(self._form))
             self._form.screenshot(path=str(picture), full_page=True)
             return found
         fields = self._on_page(look, 60)
@@ -403,7 +430,7 @@ class JobApply:
         def check(_):
             if self._form is None or self._form.is_closed():
                 raise ApplyError("The form's tab was closed. Nothing was sent. Start again with /jobs.")
-            return scan(form_frame(self._form))
+            return filled_form(form_frame(self._form))
         fields = self._on_page(check)
         if values(fields) != ready["values"] or time.time() - ready["at"] > PREVIEW_VALID_SEC:
             self._send(chat_id, "The form changed since that picture (or it is over 30 minutes old), so I sent nothing. "
