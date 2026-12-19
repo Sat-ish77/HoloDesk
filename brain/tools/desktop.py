@@ -109,23 +109,49 @@ def list_windows(args: dict, ctx: ToolContext) -> dict:
             "windows": [t[:100] for _, t in _visible_windows()][:40]}
 
 
-def _focus(hwnd: int) -> None:
+def _focus(hwnd: int) -> bool:
+    """Bring a window to the front; True only when Windows really did it."""
     win32gui, win32con = _win32()
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     try:
         win32gui.SetForegroundWindow(hwnd)
     except Exception:
-        # Windows refuses focus changes from background processes unless the
-        # caller just sent input; a tap of Alt satisfies that rule.
-        pag = _pyautogui()
-        pag.press("alt")
-        win32gui.SetForegroundWindow(hwnd)
+        pass
+    if win32gui.GetForegroundWindow() != hwnd:
+        # Windows refuses focus changes from background processes (the Telegram
+        # daemon) unless the caller just sent input; a tap of Alt satisfies that.
+        _pyautogui().press("alt")
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        time.sleep(0.15)
+    return win32gui.GetForegroundWindow() == hwnd
+
+
+def _wait_for_app_window(name: str, before: dict[int, str], timeout: float = 8.0) -> tuple[int, str] | None:
+    """The window a launch produced: a new one, or one whose title changed
+    (Windows 11 Notepad opens a tab in the window it already has)."""
+    want = name.lower().split()[0] if name.split() else ""
+    deadline = time.time() + timeout
+    fallback = None
+    while time.time() < deadline:
+        fresh = [(h, t) for h, t in _visible_windows() if before.get(h) != t]
+        named = [w for w in fresh if want and want in w[1].lower()]
+        if named:
+            return named[0]
+        fallback = fresh[0] if fresh else fallback
+        time.sleep(0.25)
+    if fallback:
+        return fallback
+    return next(((h, t) for h, t in _visible_windows() if want and want in t.lower()), None)
 
 
 def focus_window(args: dict, ctx: ToolContext) -> dict:
     hwnd, title = _find_window(args.get("title") or "")
-    _focus(hwnd)
+    if not _focus(hwnd):
+        return {"ok": False, "error": f"Windows did not let me bring {title[:80]} to the front."}
     return {"ok": True, "message": f"Switched to {title[:80]}."}
 
 
@@ -157,11 +183,27 @@ def make_app_tools(task_agent_provider: Callable[[], object | None]):
         name = (args.get("name") or "").strip()
         if not name:
             raise ToolError("name is required")
+        try:
+            before = dict(_visible_windows())
+        except Exception:       # no Windows desktop (tests, cloud): launch only
+            before = None
         agent = task_agent_provider()
         if agent is not None:
-            return _from_task_agent(agent.open_app(name))
-        subprocess.Popen(f'start "" "{name}"', shell=True)
-        return {"ok": True, "message": f"Opening {name}."}
+            result = _from_task_agent(agent.open_app(name))
+            if not result["ok"]:
+                return result
+        else:
+            subprocess.Popen(f'start "" "{name}"', shell=True)
+            result = {"ok": True, "message": f"Opening {name}."}
+        if before is None:
+            return result
+        # Live test from Telegram: Notepad opened behind the other windows.
+        window = _wait_for_app_window(name, before)
+        if window is None:
+            return {"ok": True, "message": f"Launched {name}, but no window has appeared yet."}
+        front = _focus(window[0])
+        return {"ok": True, "window": window[1][:100], "in_front": front,
+                "message": f"Opened {window[1][:80]}" + ("." if front else ", but Windows kept it behind another window.")}
 
     def open_website(args: dict, ctx: ToolContext) -> dict:
         target = (args.get("target") or "").strip()

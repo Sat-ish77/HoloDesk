@@ -131,3 +131,18 @@ def test_the_menu_is_fixed_and_rare_tools_sit_on_the_shelf():
     for gone in ("social_react", "social_comment", "ask_chatbot", "browser_snapshot", "browser_click_ref",
                  "browser_click_text", "click_ui_element", "mouse_click", "type_text"):
         assert r.get(gone) is None, gone
+
+
+def test_open_app_waits_for_the_window_and_brings_it_to_the_front(monkeypatch):
+    # Live test from Telegram: Notepad opened behind the other windows.
+    from types import SimpleNamespace
+    from brain.tools import desktop
+    windows = {1: "notes.txt - Notepad", 2: "Chrome"}
+    launched = SimpleNamespace(open_app=lambda name: (windows.update({3: "Untitled - Notepad"}),
+                                                      {"success": True, "response": "Opening notepad."})[1])
+    focused = []
+    monkeypatch.setattr(desktop, "_visible_windows", lambda: list(windows.items()))
+    monkeypatch.setattr(desktop, "_focus", lambda hwnd: focused.append(hwnd) or hwnd == 3)
+    open_app, _ = desktop.make_app_tools(lambda: launched)
+    out = open_app({"name": "notepad"}, None)
+    assert focused == [3] and out["in_front"] and out["window"] == "Untitled - Notepad"    # the new one, not notes.txt
