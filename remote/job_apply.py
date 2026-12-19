@@ -20,6 +20,7 @@ import logging
 import re
 import time
 from pathlib import Path
+from urllib.parse import quote_plus
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +81,8 @@ class ApplyError(Exception):
 
 
 # ---------------------------------------------------------------- ElevateU pages
-def load(page, path: str, api: str, seconds: int = 30, then=None) -> dict:
-    """Open an ElevateU page and return the JSON it loads from `api`, if need
-    be after doing `then` on it (a search)."""
+def load(page, path: str, api: str, seconds: int = 30) -> dict:
+    """Open an ElevateU page and return the JSON it loads from `api`."""
     box: list = []
 
     def keep(response):
@@ -91,10 +91,6 @@ def load(page, path: str, api: str, seconds: int = 30, then=None) -> dict:
     page.on("response", keep)
     try:
         page.goto(BASE + path, wait_until="commit", timeout=30000)
-        if then:
-            page.wait_for_timeout(2500)
-            if "/login" not in page.url:
-                then(page)
         for _ in range(seconds * 2):
             if box:
                 return box[-1].json()
@@ -104,14 +100,6 @@ def load(page, path: str, api: str, seconds: int = 30, then=None) -> dict:
     finally:
         page.remove_listener("response", keep)
     raise ApplyError("ElevateU did not answer in time. Try again in a minute.")
-
-
-def search_for(role: str):
-    def go(page):
-        box = page.get_by_placeholder("Role, e.g. Backend Engineer")
-        box.fill(role, timeout=10000)
-        box.press("Enter")
-    return go
 
 
 def click_named(page, name: str) -> bool:
@@ -287,7 +275,9 @@ class JobApply:
 
     def _jobs(self, chat_id: int, role: str) -> None:
         if role:
-            found = self._on_page(lambda p: load(p, "/job", "/jobs/search", 80, search_for(role)), 120)["jobs"]
+            # The page also runs a search of its own from the profile, so the role must be in the answer's address.
+            asked = "role=" + quote_plus(role)
+            found = self._on_page(lambda p: load(p, "/job?" + asked, f"/jobs/search?{asked}&", 80), 120)["jobs"]
         else:
             found = self._on_page(lambda p: load(p, "/job", "/jobs/feed"))["jobs"]
         # Stable sort: ElevateU's ranking holds within each half.
