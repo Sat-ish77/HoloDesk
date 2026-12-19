@@ -1,0 +1,107 @@
+"""ElevateU job -> filled form -> picture -> one approved Submit -> tracker,
+in a real browser against a pretend ElevateU and a pretend employer."""
+import json
+
+import pytest
+
+from brain.llm import LLMResponse
+from helpers import make_engine
+from remote.job_apply import JobApply
+
+FORM = """<form onsubmit="event.preventDefault(); document.body.innerHTML = window.broken ? 'Please solve the captcha' : 'Thank you for applying!'; window.sent = 1">
+<label>Full name * <input id=name required></label><label>Email * <input id=email type=email required></label>
+<label>Resume <input type=file id=cv></label><label>Cover letter <input type=file id=cl></label>
+<label>State <select><option></option><option>Texas</option><option>Ohio</option></select></label>
+<fieldset><legend>Can you relocate?</legend><label><input type=radio name=r value=1>Yes</label><label><input type=radio name=r value=0>No</label></fieldset>
+<label>Social Security Number <input id=ssn></label><label>Visa status <input id=visa></label>
+<button type=submit>Submit application</button></form>"""
+ELEVATE = """<button onclick="fetch('/prep')">Prepare application</button><button onclick="fetch('/mark').then(() => 0)">Mark applied</button>
+<a download="resume.pdf" href="data:application/pdf,x" id=dl></a><button onclick="dl.click()">Resume PDF</button>
+<script>const p = location.pathname; fetch(p === '/job' ? '/api/jobs/feed' : p.includes('profile') ? '/api/ats/profile' : '/api/jobs/7/workspace')</script>"""
+
+
+@pytest.fixture
+def rig(chromium, tmp_path, monkeypatch):
+    monkeypatch.setattr("remote.job_apply.OUT", tmp_path)
+    context = chromium.new_context(accept_downloads=True)
+    draft = {"rewritten_resume": "text", "status": "draft"}
+
+    def elevate(route):
+        path = route.request.url.split(".org")[-1]
+        if path == "/mark":
+            draft["status"] = "submitted"
+        data = ({"jobs": [{"id": 7, "title": "Data Analyst", "company": "Acme", "overall_score": 91, "autofill": True}]} if "feed" in path
+                else {"profile": {"legal_first_name": "Sam", "email": "sam@x.com", "user_id": "u"}} if "/api/ats" in path
+                else {"job": {"apply_url": "https://acme.test/apply"}, "application": draft} if "/api/" in path else None)
+        route.fulfill(json=data) if data else route.fulfill(content_type="text/html", body=ELEVATE)
+    context.route("https://www.elevateuapp.org/**", elevate)
+    context.route("https://acme.test/**", lambda r: r.fulfill(content_type="text/html", body=FORM))
+    page = context.new_page()
+    engine, backend, _ = make_engine([])
+    asked = []
+
+    def chat(messages, **kw):
+        asked.append(json.loads(messages[1]["content"]))
+        ids = {f["label"]: f["id"] for f in asked[-1]["fields"]}
+        return LLMResponse(content="```json\n" + json.dumps({ids["Full name *"]: "Sam Lee", ids["Email *"]: "sam@x.com",
+                                                              ids["State"]: "Texas", ids["Can you relocate?"]: "yes"}) + "\n```")
+    engine.backend.chat = chat
+    sent, photos = [], []
+    flow = JobApply(engine, lambda c, t: sent.append(t), lambda c, path, caption="": photos.append(path), on_page=lambda job: job(page))
+    yield flow, sent, photos, draft, asked
+    context.close()
+
+
+def preview(flow):
+    flow.handle(1, "/jobs")
+    flow.handle(1, "/apply_1")
+    return flow.ready["number"]
+
+
+def test_preview_then_one_approved_submit_then_tracker(rig):
+    flow, sent, photos, draft, asked = rig
+    number = preview(flow)
+    assert "Data Analyst at Acme" in sent[0]
+    for shown in ("Sam Lee", "Texas", "Can you relocate?: Yes", "resume.pdf", "Nothing has been sent"):
+        assert shown in sent[-1], sent[-1]
+    labels = [f["label"] for f in asked[0]["fields"]]
+    assert "Social Security Number" not in labels and "user_id" not in asked[0]["facts"]
+    assert not flow._form.evaluate("window.sent") and len(photos) == 1
+    flow.handle(1, "/submit_1")                                  # an old number
+    assert "no longer open" in sent[-1] and not flow._form.evaluate("window.sent")
+    flow.handle(1, f"/submit_{number}")
+    assert "✅ Submitted" in sent[-1] and "tracker says Applied" in sent[-1] and draft["status"] == "submitted"
+    flow.handle(1, f"/submit_{number}")
+    assert "no longer open" in sent[-1]
+    flow.handle(1, "/apply_1")
+    assert "already applied" in sent[-1]
+
+
+def test_a_changed_form_is_shown_again_not_sent(rig):
+    flow, sent, photos, draft, _ = rig
+    number = preview(flow)
+    flow._form.fill("#visa", "something new")
+    flow.handle(1, f"/submit_{number}")
+    assert "something new" in sent[-1] and flow.ready["number"] != number
+    assert not flow._form.evaluate("window.sent") and draft["status"] == "draft"
+
+
+def test_missing_answers_skip_stop_and_no_confirmation(rig):
+    flow, sent, photos, draft, _ = rig
+    number = preview(flow)
+    flow._form.fill("#email", "")
+    flow.handle(1, f"/submit_{number}")                          # changed: shown again
+    assert "Required but empty:\n• Email" in sent[-1]
+    flow.handle(1, f"/submit_{flow.ready['number']}")
+    assert "Still empty: Email" in sent[-1] and not flow._form.evaluate("window.sent")
+    flow.engine.halt("test")
+    flow.handle(1, f"/submit_{flow.ready['number']}")
+    assert "Halted" in sent[-1]
+    flow.engine.resume("test")
+    number = preview(flow)
+    flow._form.evaluate("window.broken = true")
+    flow.handle(1, f"/submit_{number}")
+    assert "did not confirm" in sent[-1] and draft["status"] == "draft"
+    number = preview(flow)
+    flow.handle(1, f"/skip_{number}")
+    assert flow.ready is None and draft["status"] == "draft"

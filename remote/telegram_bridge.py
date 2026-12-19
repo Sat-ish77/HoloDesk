@@ -26,11 +26,13 @@ import threading
 import time
 from pathlib import Path
 
-from remote.code_bridge import CodeBridge
+from remote.code_bridge import CodeBridge, CodexBridge
+from remote.job_apply import JobApply
 
 logger = logging.getLogger(__name__)
 
 MAX_AGE_SEC = 120
+OUTAGE_SEC = 180       # one poll may take 65 s, so anything shorter is normal
 _CHUNK = 3900
 
 HELP = (
@@ -41,7 +43,9 @@ HELP = (
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
     "/call        I ring your phone and brief you\n"
+    "/jobs        your ElevateU jobs; nothing is sent without your tap\n"
     "/claude      run Claude Code in one of your repos\n"
+    "/codex       the same with Codex\n"
     "/whoami      your Telegram user ID\n\n"
     "Risky actions (delete, shutdown, unknown commands) wait for your 'yes'."
 )
@@ -107,7 +111,13 @@ class TelegramBridge(TelegramSender):
         self._offset = 0
         self._jobs: queue.Queue = queue.Queue(maxsize=20)
         self._warned: set[int] = set()
-        self.coder = CodeBridge(self.call, self.send_message, halted=lambda: engine.policy.halted)
+        self.health = None            # set by the daemon: /status without the model
+        self.greeting = ""            # sent once Telegram is reachable: at boot the Wi-Fi is often not up yet
+        self.beat = 0                 # moves on every poll, good or bad; the daemon watches it
+        self._last_ok = time.time()
+        self.coders = {c.command: c(self.call, self.send_message, halted=lambda: engine.policy.halted)
+                       for c in (CodeBridge, CodexBridge)}
+        self.job_apply = JobApply(engine, self.send_message, self.send_photo)
         # Let tools and monitors reach the phone.
         engine.notify = self.notify
 
@@ -125,10 +135,12 @@ class TelegramBridge(TelegramSender):
     def poll_forever(self) -> None:
         backoff = 2
         while self.running:
+            self.beat += 1
             try:
                 updates = self.call("getUpdates", http_timeout=65, offset=self._offset,
                                     allowed_updates=["message"], timeout=50)
                 backoff = 2
+                self._reachable()
             except Exception as e:
                 # 409 = another process is polling this bot. Either way: wait, retry.
                 logger.warning("Telegram polling error (retry in %ss): %s", backoff, e)
@@ -141,6 +153,14 @@ class TelegramBridge(TelegramSender):
                     self.handle_update(update)
                 except Exception:
                     logger.exception("failed to handle a Telegram update")
+
+    def _reachable(self) -> None:
+        away, self._last_ok = time.time() - self._last_ok, time.time()
+        if self.greeting:
+            text, self.greeting = self.greeting, ""
+            self.notify(text)
+        elif away > OUTAGE_SEC:
+            self.notify(f"🟢 Back online. I was unreachable for {away / 60:.0f} min (Wi-Fi lost or laptop asleep).")
 
     # ------------------------------------------------------------------
     # Incoming
@@ -175,20 +195,25 @@ class TelegramBridge(TelegramSender):
         # even while the worker is busy with a long request.
         if command in ("/start", "/help"):
             return self.send_message(chat_id, HELP)
+        if command == "/status" and self.health:
+            return self.send_message(chat_id, self.health())
         if command == "/whoami":
             return self.send_message(chat_id, f"Your Telegram user ID is {user_id}.")
         if command == "/stop":
             self.engine.halt(f"telegram:{user_id}")
-            self.coder.stop()
+            for coder in self.coders.values():
+                coder.stop()
             return self.send_message(chat_id, "⛔ Halted. I will refuse every action until /resume.")
         if command == "/resume":
             self.engine.resume(f"telegram:{user_id}")
             return self.send_message(chat_id, "✅ Resumed.")
 
-        if command == "/claude":
-            return self.coder.handle(chat_id, text)
+        if command[1:] in self.coders:
+            return self.coders[command[1:]].handle(chat_id, text)
         if command.startswith(("/yes_", "/no_")):
-            return self.coder.answer(chat_id, command)
+            if not any(coder.answer(command) for coder in self.coders.values()):
+                self.send_message(chat_id, "That question is no longer open.")
+            return
 
         if text and not command and self.engine.busy:
             # A task is running: these words are for it ("stop", "no, the other one"),
@@ -236,8 +261,10 @@ class TelegramBridge(TelegramSender):
             text = "Take a screenshot and send it to me."
         elif command == "/log":
             text = "Show the last 8 actions from the audit log."
-        elif command == "/claude":
-            return self.coder.handle(chat_id, text)
+        elif command[1:] in self.coders:
+            return self.coders[command[1:]].handle(chat_id, text)
+        elif self.job_apply.handles(command):
+            return self.job_apply.handle(chat_id, command)
         elif command == "/call":
             phone = getattr(self.engine, "phone", None)
             if phone is None:

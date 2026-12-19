@@ -92,11 +92,19 @@ def main() -> int:
                        "Message it once to learn your ID, add it to .env, restart.")
 
     from remote.telegram_bridge import TelegramBridge
+    from service.alerts import Alerts
     from service.monitors import Monitors
     from speech.stt import CloudSTT
 
     bridge = TelegramBridge(engine, cfg.telegram_token, cfg.telegram_allowed_ids, stt=CloudSTT())
+    alerts = Alerts(bridge.notify)
+    bridge.health = alerts.health
+    bridge.greeting = "🟢 HoloDesk is online. /help shows what I can do."
     bridge.start()
+    alerts.start()
+    if os.getenv("HOLODESK_BROWSER_AUTOMATION_ENABLED", "0") == "1":
+        from browser import playwright_controller as pw      # after a reboot nothing else opens it
+        threading.Thread(target=pw.with_page, args=(lambda page: {"success": True},), daemon=True).start()
     monitors = Monitors(notify=bridge.notify, engine=engine)
     monitors.start()
     if engine.phone is not None and os.getenv("HOLODESK_CALL_TIMES"):
@@ -113,12 +121,17 @@ def main() -> int:
         except (ValueError, OSError):
             pass
 
-    bridge.notify("🟢 HoloDesk is online. /help shows what I can do.")
     logger.info("daemon running: %d tools, %d allowed user(s)",
                 len(engine.registry), len(cfg.telegram_allowed_ids))
     try:
+        beat, still = bridge.beat, 0
         while not stop.is_set():
             time.sleep(1)
+            # Counted in awake seconds, so waking from sleep is not a hang.
+            beat, still = (bridge.beat, 0) if bridge.beat != beat else (beat, still + 1)
+            if still > 300:
+                logger.error("Telegram polling is stuck; exiting so the scheduled task starts me again")
+                os._exit(3)
     finally:
         monitors.stop()
         bridge.notify("🔴 HoloDesk is going offline.")

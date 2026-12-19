@@ -133,7 +133,7 @@ def claude_code_task(engine) -> tuple[bool, float, int, str]:
         started = time.time()
         bridge.process({"chat_id": 1, "voice": None, "command": "/claude",
                         "text": "/claude bench-repo create hello.txt containing exactly the word hi"})
-        coder = getattr(bridge, "coder", None)
+        coder = getattr(bridge, "coders", {}).get("claude")
         while coder is not None and coder.busy and time.time() - started < 150:
             time.sleep(0.5)
         seconds = time.time() - started
