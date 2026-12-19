@@ -11,6 +11,8 @@ anywhere (tests run on Linux).
 from __future__ import annotations
 
 import difflib
+import json
+import os
 import re
 import subprocess
 import threading
@@ -186,11 +188,93 @@ def _plain_url(target: str) -> str:
         "https://" + target if "." in target else f"https://www.{target}.com")
 
 
+# ---------------------------------------------------------------- installed apps
+_APPS_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "apps.json"
+_APPS_MAX_AGE_SEC = 86400
+_APP_NICKNAMES = {"chrome": "google chrome", "vs code": "visual studio code", "vscode": "visual studio code",
+                  "word": "word", "edge": "microsoft edge"}
+_apps: dict[str, str] = {}
+
+
+def refresh_start_apps() -> dict[str, str]:
+    """Read the Start menu (about 1.5 s) and keep it on disk."""
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                          "Get-StartApps | ConvertTo-Json -Compress"], capture_output=True, text=True, encoding="utf-8",
+                         timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    found = json.loads(out)
+    apps = {a["Name"].lower(): a["AppID"] for a in found if not a["Name"].lower().startswith("uninstall")}
+    for a in found:         # the Codex app is called ChatGPT in Start, but its package is OpenAI.Codex
+        if m := re.match(r"\w+\.(\w+)_\w+!", a["AppID"]):
+            apps.setdefault(m[1].lower(), a["AppID"])
+    for short, full in _APP_NICKNAMES.items():
+        if full in apps:
+            apps[short] = apps[full]
+    _APPS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _APPS_FILE.write_text(json.dumps(apps, ensure_ascii=False), encoding="utf-8")
+    _apps.clear()
+    _apps.update(apps)
+    return _apps
+
+
+def start_apps() -> dict[str, str]:
+    """{name in lower case: Start menu id}, from the cache. Never slow: an old
+    or missing cache is read again in the background."""
+    if not _apps:
+        try:
+            _apps.update(json.loads(_APPS_FILE.read_text(encoding="utf-8")))
+            stale = time.time() - _APPS_FILE.stat().st_mtime > _APPS_MAX_AGE_SEC
+        except (OSError, ValueError):
+            stale = True
+        if stale and os.name == "nt":
+            threading.Thread(target=refresh_start_apps, daemon=True, name="start-apps").start()
+    return _apps
+
+
+def _store_app_window(app_id: str) -> tuple[int, str] | None:
+    """The open window of a Store app, known by its program's folder: a browser
+    tab titled "ChatGPT" is not the ChatGPT app."""
+    import psutil
+    import win32process
+    family = app_id.split("_")[0].lower() + "_"
+    if "!" not in app_id:
+        return None
+    for hwnd, title in _visible_windows():
+        try:
+            if "\\windowsapps\\" + family in psutil.Process(win32process.GetWindowThreadProcessId(hwnd)[1]).exe().lower():
+                return hwnd, title
+        except psutil.Error:
+            continue
+    return None
+
+
+def _open_start_app(name: str, app_id: str) -> dict:
+    window = _store_app_window(app_id) if "notepad" not in app_id.lower() else None     # Notepad: a fresh tab, as before
+    if window is None:
+        before = dict(_visible_windows())
+        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app_id])
+        deadline = time.time() + 10
+        while window is None and time.time() < deadline:
+            fresh = [(h, t) for h, t in _visible_windows() if before.get(h) != t]
+            store = _store_app_window(app_id)
+            window = next((w for w in fresh if name.split()[0] in w[1].lower()), None) or \
+                (store if store and store[0] in dict(fresh) else None)
+            time.sleep(0.2)
+        window = window or _store_app_window(app_id) or next(
+            ((h, t) for h, t in _visible_windows() if name.split()[0] in t.lower()), None)
+    if window is None:
+        return {"ok": True, "message": f"Launched {name}, but no window has appeared yet."}
+    front = _focus(window[0])
+    return {"ok": True, "window": window[1][:100], "in_front": front,
+            "message": f"Opened {window[1][:80]}" + ("." if front else ", but Windows kept it behind another window.")}
+
+
 def make_app_tools(task_agent_provider: Callable[[], object | None]):
     def open_app(args: dict, ctx: ToolContext) -> dict:
         name = (args.get("name") or "").strip()
         if not name:
             raise ToolError("name is required")
+        if app_id := start_apps().get(name.lower().removesuffix(" app")):
+            return _open_start_app(name.lower(), app_id)
         try:
             before = dict(_visible_windows())
         except Exception:       # no Windows desktop (tests, cloud): launch only

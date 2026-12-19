@@ -30,7 +30,7 @@ from .config import BrainConfig, load_config
 from . import instant
 from .llm import LLMBackend, LLMError, LLMResponse, ToolCall, make_backend, resolve_models
 from .memory import MemoryStore
-from .policy import Decision, Policy, Risk, is_plain_no, is_yes
+from .policy import ONE_SHOT, Decision, Policy, Risk, is_plain_no, is_yes, shell_effects
 from .tools.registry import Tool, ToolContext, ToolError, ToolRegistry, tokenize
 
 _DEVANAGARI = re.compile(r"[ऀ-ॿ]")
@@ -113,8 +113,17 @@ class _Task:
     held: object = None                          # the tool call waiting for a yes
     shots: list = field(default_factory=list)    # screen pictures to attach after this turn's tool results
     rest: list = field(default_factory=list)     # calls after it in the same model turn
+    granted: set | None = None                   # what the task's one yes covers; None: not asked yet
+    granted_if_yes: set = field(default_factory=set)     # the same turn's other risky steps, named in the same question
 
 
+def _signature(call) -> str:
+    return call.name + ":" + json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
+
+
+_ONE_YES = ("NOT RUN: the user is asked at most once per task, and that OK did not cover this step. Do not ask again and do not try "
+            "another way. Finish what else you can, then say in plain words what is left, so the user can ask for it.")
+_SMALL_CLICK = re.compile(r"\s*(like|unlike|follow|unfollow|subscribe|save|comment|reply|post)\b", re.I)
 # These leave nothing on the screen to check; their own result is the proof.
 _OFF_SCREEN = {"remind_me", "reminders", "remember", "forget_memory", "notify_phone", "call_me"}
 _VIEW_MARK = "\n\nVIEW NOW (use only refs from this view):\n"
@@ -228,13 +237,23 @@ class ReplyEngine:
         """A one-step command run without the model. None: not one, or it
         failed, and the model takes it from there."""
         from agents.task_agent import APP_MAP
-        from .tools import desktop
-        call = instant.match(text, APP_MAP, desktop.front_title)
+        from .tools import desktop, system
+        call = instant.match(text, {**APP_MAP, **desktop.start_apps()}, desktop.front_title)
+        if call and call[0] == "close_programs":     # the question must name the same apps that get closed
+            names = [n for n, _ in system.safe_to_close()]
+            call = ("close_programs", {"names": names}) if names else ("ram_audit", {})
         tool = self.registry.get(call[0]) if call else None
         if tool is None:
             return None
-        task = _Task(text, source, lang, [], {tool.name: tool})
-        content, _ = self._handle_call(ToolCall("instant", *call), task, self._ctx(task))
+        task = self._new_task(text, source, lang)
+        task.offered[tool.name] = tool
+        step = ToolCall("instant", *call)
+        content, paused = self._handle_call(step, task, self._ctx(task))
+        if paused is not None:
+            task.messages.append(LLMResponse(tool_calls=[step]).as_assistant_message())
+            task.held = step
+            self._paused[source] = task
+            return paused
         if not task.executed or not task.executed[-1]["ok"]:
             return None
         result = json.loads(content)
@@ -352,11 +371,12 @@ class ReplyEngine:
 
             messages.append(response.as_assistant_message())
             for i, call in enumerate(response.tool_calls):
+                task.rest = response.tool_calls[i + 1:]
                 if self.policy.halted or self.stop_requested():     # "stop" also lands between two calls of one turn
                     return self._take_steering(task)
                 content, paused = self._handle_call(call, task, ctx)
                 if paused is not None:
-                    task.held, task.rest = call, response.tool_calls[i + 1:]
+                    task.held = call
                     self._paused[task.source] = task
                     paused.tool_calls, paused.photos = task.executed, task.photos
                     return paused
@@ -424,7 +444,7 @@ class ReplyEngine:
         if call.parse_error:
             return _json({"ok": False, "error": call.parse_error}), None
 
-        signature = call.name + ":" + json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
+        signature = _signature(call)
         if signature in task.seen and not approved:
             return _json({"ok": False, "error": "you already made this exact call; "
                           "use its earlier result instead of repeating it",
@@ -451,12 +471,20 @@ class ReplyEngine:
             decision, record["decision"] = Decision.ALLOW, "confirmed-retry"
             self._approved_retry = None
 
+        elif decision == Decision.CONFIRM and task.granted is not None:
+            if not self._covered(task, call, signature, tool):
+                self.policy.audit({**record, "ok": False})
+                return _json({"ok": False, "error": _ONE_YES}), None
+            decision, record["decision"] = Decision.ALLOW, "covered"
+
         if decision == Decision.CONFIRM:
             self.policy.audit({**record, "ok": None})
             return "", self._ask(tool.summary_for(call.arguments), call, task)
 
         result_obj = self._execute(tool, call.arguments, ctx)
         if isinstance(result_obj, dict) and result_obj.get("needs_ok") and not approved:
+            if task.granted is not None:
+                return _json({"ok": False, "error": _ONE_YES}), None
             # A tool that only finds out mid-way that the next step is dangerous
             # (eye + mouse control) asks through the same policy, not its own prompt.
             call.arguments = {**call.arguments, "approved": str(result_obj["needs_ok"])}
@@ -479,7 +507,37 @@ class ReplyEngine:
             text += _VIEW_MARK + str(view)[:6000]
         return text, None
 
+    @staticmethod
+    def _grants(call, signature: str) -> set[str]:
+        effects = shell_effects(call.arguments.get("command") or "") if call.name == "run_powershell" else set()
+        return {signature} | (effects - ONE_SHOT)
+
+    def _covered(self, task: _Task, call, signature: str, tool: Tool) -> bool:
+        """Does the yes already given reach this step? The exact step that was
+        in the question, more shell work of the same harmless-to-repeat kinds,
+        or a small public click or text the user's own request spelled out."""
+        if signature in task.granted:
+            return True
+        if call.name == "run_powershell":
+            return shell_effects(call.arguments.get("command") or "") <= task.granted
+        if call.name not in ("click", "type") or not call.arguments.get("ref"):      # a pixel's name is the model's word
+            return False
+        named = re.findall(r'"([^"]+)"', tool.summary_for(call.arguments))
+        asked = task.request.lower()
+        if call.name == "type":
+            return len(str(call.arguments.get("text") or "")) > 2 and str(call.arguments["text"]).lower() in asked
+        return bool(named) and bool(_SMALL_CLICK.match(named[0])) and _SMALL_CLICK.match(named[0])[1].lower() in asked
+
     def _ask(self, summary: str, call, task: _Task) -> Reply:
+        # The other risky steps of this turn go into the same question. Not
+        # screen refs: they may point at something else once this step has run.
+        task.granted_if_yes = set()
+        for later in task.rest:
+            tool = task.offered.get(later.name)
+            if tool and not later.parse_error and not {"ref", "x"} & set(later.arguments) and \
+                    self.policy.decide(tool.risk_for(later.arguments)) == Decision.CONFIRM:
+                summary += "; and " + tool.summary_for(later.arguments)
+                task.granted_if_yes.add(_signature(later))
         self.policy.set_pending(call.name, call.arguments, summary, task.source)
         lang = task.lang
         return Reply(needs_confirmation=True, language=lang, text=_t(
@@ -496,6 +554,7 @@ class ReplyEngine:
         call = task.held
         if approved:
             call.arguments = dict(pending.arguments)
+            task.granted = (task.granted or set()) | self._grants(call, _signature(call)) | task.granted_if_yes
             content, paused = self._handle_call(call, task, ctx, approved=True)
             if paused is not None:          # still BLOCKED cannot happen here; a tool asked again
                 self._paused[task.source] = task

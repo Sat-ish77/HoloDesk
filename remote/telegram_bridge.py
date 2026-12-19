@@ -39,6 +39,7 @@ HELP = (
     "HoloDesk is listening. Just tell me what to do, in English or Nepali, by text or voice note.\n\n"
     "/status      laptop health right now\n"
     "/screenshot  see the screen\n"
+    "/ram         what uses memory, and what is safe to close\n"
     "/log         last actions I ran\n"
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
@@ -259,6 +260,8 @@ class TelegramBridge(TelegramSender):
             text = "Give me a short laptop status report: CPU, RAM, disk, battery, active window."
         elif command == "/screenshot":
             text = "Take a screenshot and send it to me."
+        elif command == "/ram":
+            text = "ram audit"
         elif command == "/log":
             text = "Show the last 8 actions from the audit log."
         elif command[1:] in self.coders:

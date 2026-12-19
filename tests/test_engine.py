@@ -453,3 +453,32 @@ def test_a_reminder_is_not_looked_for_on_the_screen():
         Tool("look", "Look.", lambda a, c: looks.append(1) or {"ok": True, "view": ""})])
     engine.cfg.verify = True
     assert engine.reply("remind me").text == "I'll remind you." and looks == []
+
+
+def _shell(log):
+    from brain.policy import classify_shell
+    from brain.tools.registry import Tool
+    return Tool("run_powershell", "Shell.", lambda a, c: log.append(a["command"]) or {"ok": True}, risk=lambda a: classify_shell(a["command"]))
+
+
+def test_one_question_per_task_covers_like_steps_and_refuses_the_rest():
+    log = []
+    engine, _, calls = make_engine([
+        call("run_powershell", command="New-Item a"), call("run_powershell", command="New-Item b"),
+        call("run_powershell", command="Remove-Item c"), call("delete_path", path="d"), say("Made a and b. Deleting is left.")],
+        extra_tools=[_shell(log)])
+    first = engine.reply("set up my folders")
+    assert first.needs_confirmation and log == []
+    last = engine.reply("yes")
+    assert not last.needs_confirmation and last.text.startswith("Made a and b")
+    assert log == ["New-Item a", "New-Item b"] and calls == []           # no silent delete, no second question
+
+
+def test_risky_steps_of_one_turn_share_one_question():
+    from brain.llm import LLMResponse
+    both = LLMResponse(tool_calls=call("delete_path", path="a").tool_calls + call("delete_path", path="b").tool_calls)
+    both.tool_calls[1].id = "second"
+    engine, _, calls = make_engine([both, call("delete_path", path="b"), say("Both deleted.")])
+    first = engine.reply("delete a and b")
+    assert "delete a; and delete b" in first.text
+    assert engine.reply("yes").text == "Both deleted." and [a["path"] for _, a in calls] == ["a", "b"]

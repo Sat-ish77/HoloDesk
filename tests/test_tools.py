@@ -158,3 +158,44 @@ def test_a_floating_helper_is_not_the_window_the_user_works_in(monkeypatch):
     assert ui._work_window() == (2, "Settings - Google Chrome")
     monkeypatch.setattr(win32gui, "GetForegroundWindow", lambda: 1)                                  # really using it
     assert ui._work_window() == (1, "Grammarly")
+
+
+def test_start_menu_apps_are_cached_and_codex_finds_its_app(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from brain import instant
+    from brain.tools import desktop
+    monkeypatch.setattr(desktop, "_APPS_FILE", tmp_path / "apps.json")
+    monkeypatch.setattr(desktop, "_apps", {})
+    menu = [{"Name": "ChatGPT", "AppID": "OpenAI.Codex_2p2!App"}, {"Name": "Google Chrome", "AppID": "Chrome"},
+            {"Name": "Uninstall Foo", "AppID": "foo"}]
+    monkeypatch.setattr(desktop.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=json.dumps(menu)))
+    apps = desktop.refresh_start_apps()
+    assert apps["codex"] == apps["chatgpt"] == "OpenAI.Codex_2p2!App" and apps["chrome"] == "Chrome" and "uninstall foo" not in apps
+    assert instant.match("open ChatGPT", apps) == ("open_app", {"name": "chatgpt"})
+    assert instant.match("RAM audit", apps) == ("ram_audit", {})
+
+
+def test_ram_audit_closes_nothing_and_only_listed_apps_can_be_closed(monkeypatch):
+    from brain.tools import system
+    from brain.tools.registry import ToolError
+    monkeypatch.setattr(system, "_memory_by_app", lambda: {"chrome": 1700.0, "brave": 300.0, "svchost": 800.0, "spotify": 10.0})
+    out = system.ram_audit({}, None)
+    assert out["safe_to_close"] == ["brave"] and "Nothing was closed" in out["message"]
+    with pytest.raises(ToolError):
+        system.close_programs({"names": ["brave", "svchost"]}, None)
+
+
+def test_free_up_memory_asks_once_and_names_the_apps(monkeypatch):
+    from brain.tools import system
+    from brain.tools.registry import Tool
+    from helpers import make_engine, say
+    closed = []
+    monkeypatch.setattr(system, "_memory_by_app", lambda: {"brave": 300.0, "spotify": 200.0})
+    real = next(t for t in system.build() if t.name == "close_programs")
+    engine, _, _ = make_engine([say("Closed both.")], extra_tools=[
+        Tool("close_programs", "Close.", lambda a, c: closed.extend(a["names"]) or {"ok": True}, risk=Risk.DANGER, summarize=real.summarize)])
+    engine.cfg.instant = True
+    first = engine.reply("free up memory")
+    assert first.needs_confirmation and "close brave and spotify" in first.text and closed == []
+    assert engine.reply("yes").text == "Closed both." and closed == ["brave", "spotify"]

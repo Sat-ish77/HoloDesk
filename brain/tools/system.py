@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
-from ..policy import Risk, classify_shell
+from ..policy import Risk, classify_shell, plain_list, shell_effects
 from .registry import Tool, ToolContext, ToolError
 
 IS_WINDOWS = platform.system() == "Windows"
@@ -154,6 +155,89 @@ def kill_process(args: dict, ctx: ToolContext) -> dict:
     return {"ok": killed > 0, "killed": killed}
 
 
+# Apps that only wait in the background, and what you lose while they are closed.
+_CLOSEABLE = {
+    "brave": "a second browser", "firefox": "a second browser", "opera": "a second browser", "msedge": "a second browser",
+    "chatgpt": "opens again from Start", "discord": "chat", "slack": "chat", "teams": "chat and calls", "ms-teams": "chat and calls",
+    "whatsapp": "chat", "telegram": "chat on the laptop, not HoloDesk's bot", "spotify": "music", "steam": "games",
+    "steamwebhelper": "games", "epicgameslauncher": "games", "grammarly.desktop": "writing hints", "onedrive": "file sync pauses",
+    "dropbox": "file sync pauses", "zoom": "calls", "systemsettings": "the Settings window", "phoneexperiencehost": "Phone Link",
+    "widgets": "the Windows widgets panel", "creative cloud": "Adobe updates", "acrobat": "open PDFs", "notion": "notes",
+}
+
+
+def _memory_by_app() -> dict[str, float]:
+    use: dict[str, float] = {}
+    for p in _psutil().process_iter(["name", "memory_info"]):
+        if p.info["name"] and p.info["memory_info"]:
+            name = p.info["name"].removesuffix(".exe")
+            use[name] = use.get(name, 0) + p.info["memory_info"].rss / 1e6
+    return use
+
+
+def safe_to_close(use=None) -> list[tuple[str, float]]:
+    use = use or sorted(_memory_by_app().items(), key=lambda kv: -kv[1])
+    return [(n, mb) for n, mb in use if n.lower() in _CLOSEABLE and mb >= 60]
+
+
+def ram_audit(args: dict, ctx: ToolContext) -> dict:
+    vm = _psutil().virtual_memory()
+    use = sorted(_memory_by_app().items(), key=lambda kv: -kv[1])
+    close = safe_to_close(use)
+    lines = [f"RAM: {vm.available / 1e9:.1f} GB free of {vm.total / 1e9:.1f} GB ({vm.percent:.0f}% used).", "", "Using the most:"]
+    lines += [f"• {n}: {mb:.0f} MB" for n, mb in use[:8]]
+    if close:
+        lines += ["", f"Safe to close (about {sum(mb for _, mb in close):.0f} MB):"]
+        lines += [f"• {n}: {mb:.0f} MB, {_CLOSEABLE[n.lower()]}" for n, mb in close]
+        lines += ["", "Nothing was closed. Say \"free up memory\" and I'll ask once, then close these."]
+    else:
+        lines += ["", "Nothing running is safe for me to suggest closing. Closing Chrome tabs you don't need helps most."]
+    return {"ok": True, "message": "\n".join(lines), "safe_to_close": [n for n, _ in close]}
+
+
+def close_programs(args: dict, ctx: ToolContext) -> dict:
+    """Ask each window to close, then end what has no window left. An app that
+    is asking whether to save keeps running, so no unsaved work is lost."""
+    import win32con
+    import win32gui
+    import win32process
+    psutil = _psutil()
+    names = {str(n).lower().removesuffix(".exe") for n in args.get("names") or []}
+    if refused := sorted(names - set(_CLOSEABLE)):
+        raise ToolError(f"I only close apps from the RAM audit's safe list, not {', '.join(refused)}. Use close_app for a window.")
+    before = psutil.virtual_memory().available
+    procs = {p.pid: p for p in psutil.process_iter(["name"]) if (p.info["name"] or "").lower().removesuffix(".exe") in names}
+
+    def windows() -> set[int]:
+        found: set[int] = set()
+
+        def look(hwnd, _):
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            if pid in procs and win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd):
+                found.add(hwnd)
+        win32gui.EnumWindows(look, None)
+        return found
+    for hwnd in windows():
+        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+    deadline = time.time() + 6
+    while (left := windows()) and time.time() < deadline:
+        time.sleep(0.5)
+    waiting = {procs[win32process.GetWindowThreadProcessId(h)[1]].info["name"].lower().removesuffix(".exe") for h in left}
+    for p in procs.values():
+        if p.info["name"].lower().removesuffix(".exe") not in waiting:
+            try:
+                p.terminate()
+            except psutil.Error:
+                pass
+    psutil.wait_procs(list(procs.values()), timeout=3)
+    running = {n.lower() for n in _memory_by_app()}
+    closed = sorted(n for n in names if n not in running)
+    freed = (psutil.virtual_memory().available - before) / 1e6
+    return {"ok": bool(closed), "closed": closed, "still_running": sorted(names & running),
+            "message": f"Closed {', '.join(closed) or 'nothing'}. " + (f"Still open: {', '.join(sorted(names & running))} (it may be asking "
+                       "you to save, or it started again). " if names & running else "") + f"Free RAM changed by {freed:+.0f} MB."}
+
+
 def watch_process(args: dict, ctx: ToolContext) -> dict:
     target = str(args.get("target") or "")
     if not _match_processes(target):
@@ -226,6 +310,15 @@ def set_volume(args: dict, ctx: ToolContext) -> dict:
     return {"ok": True, "message": f"Volume {action}."}
 
 
+def _shell_summary(args: dict) -> str:
+    """Never the command itself. The model words the purpose; what the command
+    does is read from the command, so a wrong purpose cannot hide a delete."""
+    purpose = " ".join(str(args.get("purpose") or "").split())[:200].rstrip(".")
+    if not purpose or re.search(r"[$|{}`;\\<>]|\b[a-z]+-[a-z]+\s+-", purpose, re.I):
+        purpose = "make a change on the laptop"
+    return f"{purpose} (this will {plain_list(shell_effects(args.get('command') or ''))})"
+
+
 def build() -> list[Tool]:
     return [
         Tool(
@@ -233,14 +326,17 @@ def build() -> list[Tool]:
             description=("Run a PowerShell command on the laptop and return its output. The "
                          "general-purpose tool for anything without a dedicated tool: settings, "
                          "installs, network, services, scripts. Read-only commands run "
-                         "immediately; anything that changes the system asks the user first."),
+                         "immediately; anything that changes the system asks the user once. Put all the "
+                         "changes a task needs into one script, so there is one question."),
             parameters={"type": "object", "properties": {
+                "purpose": {"type": "string", "description": "What the user gets from this, in everyday words "
+                            "without any code, e.g. 'make a folder called FDE and download your repo into it'."},
                 "command": {"type": "string", "description": "The PowerShell command."},
                 "timeout_sec": {"type": "integer", "description": "Default 30, max 300."}},
-                "required": ["command"]},
+                "required": ["purpose", "command"]},
             handler=run_powershell,
             risk=lambda a: classify_shell(a.get("command") or ""),
-            summarize=lambda a: f"run this command: {(a.get('command') or '')[:300]}",
+            summarize=_shell_summary,
             keywords=("command", "terminal", "shell", "cmd", "script", "install", "wifi",
                       "network", "ip", "service", "setting", "settings", "चलाऊ", "command chalau"),
         ),
@@ -271,6 +367,23 @@ def build() -> list[Tool]:
             handler=kill_process, risk=Risk.DANGER,
             summarize=lambda a: f"force-kill '{a.get('target')}' (unsaved work will be lost)",
             keywords=("kill", "force quit", "end task", "frozen", "hung", "not responding"),
+        ),
+        Tool(
+            name="ram_audit", shelf=True,
+            description=("What uses the laptop's memory and which apps are safe to close. Closes nothing. Use for 'RAM audit', "
+                         "'why is my laptop slow', 'free up memory'. Show the user its message."),
+            handler=ram_audit,
+            keywords=("ram", "memory", "slow", "free up", "audit"),
+        ),
+        Tool(
+            name="close_programs", shelf=True,
+            description=("Close one or more apps that ram_audit listed as safe to close, all in one call. Asks the user once."),
+            parameters={"type": "object", "properties": {
+                "names": {"type": "array", "items": {"type": "string"}, "description": "Names as ram_audit gave them."}},
+                "required": ["names"]},
+            handler=close_programs, risk=Risk.DANGER,
+            summarize=lambda a: f"close {plain_list([str(n) for n in a.get('names') or []])} to free memory",
+            keywords=("close", "free ram", "free memory"),
         ),
         Tool(
             name="watch_process", shelf=True,

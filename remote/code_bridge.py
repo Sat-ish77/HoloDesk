@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from brain.memory import redact
-from brain.policy import Risk, classify_shell
+from brain.policy import ONE_SHOT, Risk, classify_shell, plain_list, shell_effects
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ _PROGRESS_EVERY_SEC = 3
 _PRIVATE_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|^TWILIO|^CLAUDE|^ANTHROPIC", re.I)
 _SECRET_FILE = re.compile(r"(^|[\\/\s\"'=])\.env\b(?!\.example)|credentials|id_rsa|\.pem\b|\.key\b", re.I)
 # Bash syntax classify_shell (written for PowerShell) does not split on.
-_SHELL_TRICKS = re.compile(r"[<>(){}$`]|(?<!&)&(?!&)")
+_SHELL_TRICKS = re.compile(r"""[<>(){}$`]|(?<!&)&(?!&)|\\["']""")
 _READ_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead"}
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # Not from 1: after a restart an old "/yes_1" in the chat would answer a new question.
@@ -81,7 +81,20 @@ def judge(tool: str, args: dict, repo: Path) -> str:
     return "ask"
 
 
+def effects(tool: str, args: dict) -> set[str]:
+    """What a step does, in everyday words. The exact command is in the log file."""
+    if tool in ("Bash", "PowerShell"):
+        return shell_effects(str(args.get("command") or ""))
+    if tool in _READ_TOOLS | _EDIT_TOOLS:
+        name = Path(str(args.get("file_path") or args.get("notebook_path") or args.get("path") or ".")).name
+        return {f"{'change' if tool in _EDIT_TOOLS else 'read'} the private or outside file {name}"}
+    return {"look something up online" if tool in ("WebFetch", "WebSearch") else f"use its {tool} tool"}
+
+
 def describe(tool: str, args: dict) -> str:
+    if tool in ("Bash", "PowerShell", "Shell"):
+        command = str(args.get("command") or "")
+        return "Look something up" if classify_shell(command) == Risk.SAFE else plain_list(shell_effects(command)).capitalize()
     what = next((args[k] for k in ("command", "file_path", "notebook_path", "pattern", "path", "url", "query",
                                    "description") if args.get(k)), "")
     if tool in _READ_TOOLS | _EDIT_TOOLS and ("/" in str(what) or "\\" in str(what)):
@@ -172,7 +185,7 @@ class CodeBridge:
         return command
 
     def _run(self, chat_id: int, command: list[str], task: str) -> None:
-        self._steps, self._message, self._shown = [], None, 0.0
+        self._steps, self._message, self._shown, self._granted = [], None, 0.0, None
         started = time.time()
         self._log("start", task)
         try:
@@ -228,8 +241,8 @@ class CodeBridge:
                     continue
                 tool, args = request.get("tool_name", ""), request.get("input") or {}
                 answer = {"behavior": "allow", "updatedInput": args} if self._may(chat_id, tool, args) else {
-                    "behavior": "deny", "message": "The user said no to this step. Do not try it another way; "
-                                                   "carry on without it or say what is left."}
+                    "behavior": "deny", "message": "Not allowed: the user is asked once per task, and their answer did not cover "
+                                                   "this step. Do not try it another way; carry on without it or say what is left."}
                 self._write({"type": "control_response", "response": {
                     "subtype": "success", "request_id": event.get("request_id"), "response": answer}})
             elif kind == "assistant":
@@ -254,18 +267,29 @@ class CodeBridge:
         if self._halted() or self._stopping:
             return False
         verdict = judge(tool, args, self.repo)
-        return verdict == "allow" or (verdict == "ask" and self._ask(chat_id, tool, args))
+        if verdict != "ask":
+            return verdict == "allow"
+        wants = effects(tool, args)
+        if self._granted is None:            # one question per run; its answer covers the kinds of step it named
+            ok = self._ask(chat_id, tool, args, wants)
+            self._granted = wants - ONE_SHOT if ok else set()
+            return ok
+        ok = wants <= self._granted
+        self._log("covered" if ok else "refused", plain_list(wants))
+        return ok
 
-    def _ask(self, chat_id: int, tool: str, args: dict) -> bool:
+    def _ask(self, chat_id: int, tool: str, args: dict, wants: set[str]) -> bool:
         self._ask_id = next(_question_numbers)
         self._answer = None
         self._answered.clear()
         self._waiting = True
-        # The whole input, not a summary: a command cut short could hide what it does.
-        what = redact(str(args.get("command") or json.dumps(args, ensure_ascii=False, indent=1)))
-        self._log("ask", f"{tool}: {what[:500]}")
-        self._send(chat_id, f"⚠️ {self.repo.name}: {self.name} wants to use {tool}\n\n{what}\n\n"
-                            f"/yes_{self._ask_id}   or   /no_{self._ask_id}")
+        what = plain_list(wants)
+        self._log("ask", what, raw=str(args.get("command") or json.dumps(args, ensure_ascii=False))[:2000])
+        once = wants & ONE_SHOT
+        self._send(chat_id, f"⚠️ {self.name} wants to {what} in {self.repo.name}.\n\nI only ask once per task. Yes covers "
+                            "more steps of the same kind" + (f", but it may {plain_list(once)} only this one time" if once else
+                                                             ", but never deleting, publishing or closing programs")
+                            + f".\n\n/yes_{self._ask_id}   or   /no_{self._ask_id}")
         self._answered.wait(APPROVAL_TIMEOUT_SEC)
         self._waiting = False
         ok = self._answer is True and not self._stopping and not self._halted()
@@ -306,11 +330,12 @@ class CodeBridge:
         return (f"/{c} <repo> <task>\n/{c} resume [more]\n/{c} stop\n/{c} log\n\nRepos: "
                 + ", ".join(p.name for p in repos().values()))
 
-    def _log(self, event: str, text: str) -> None:
+    def _log(self, event: str, text: str, raw: str = "") -> None:
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
         with self._log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"), "agent": self.command, "repo": self.repo.name,
-                                "session": self.session, "event": event, "text": redact(text)}, ensure_ascii=False) + "\n")
+                                "session": self.session, "event": event, "text": redact(text),
+                                **({"raw": redact(raw)} if raw else {})}, ensure_ascii=False) + "\n")
 
     def _rows(self) -> list[dict]:
         try:

@@ -91,6 +91,7 @@ def main() -> int:
         logger.warning("TELEGRAM_ALLOWED_USER_IDS is empty: the bot will obey NOBODY. "
                        "Message it once to learn your ID, add it to .env, restart.")
 
+    from brain.tools import desktop
     from remote.telegram_bridge import TelegramBridge
     from service.alerts import Alerts
     from service.monitors import Monitors
@@ -100,6 +101,7 @@ def main() -> int:
     alerts = Alerts(bridge.notify)
     bridge.health = alerts.health
     bridge.greeting = "🟢 HoloDesk is online. /help shows what I can do."
+    desktop.start_apps()         # reads the Start menu once, so "open ChatGPT" needs no lookup
     bridge.start()
     alerts.start()
     if os.getenv("HOLODESK_BROWSER_AUTOMATION_ENABLED", "0") == "1":

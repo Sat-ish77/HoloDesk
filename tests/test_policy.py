@@ -122,3 +122,37 @@ def test_spoken_confirmations_from_the_live_test():
     for text in ["don't send it", "not yet", "hold on", "yes, no wait"]:
         assert is_no(text) and not is_yes(text), text
     assert not is_yes("okay, what's the weather?")
+
+
+@pytest.mark.parametrize("cmd", [
+    # Asked live from the phone, and all of them only look.
+    "Get-StartApps | Where-Object { $_.Name -match 'ChatGPT|OpenAI' } | Select-Object Name, AppID | Format-List",
+    "$repo = Join-Path $HOME '.codex\\FDE'\nif (!(Test-Path -LiteralPath $repo)) { 'NOT_FOUND'; exit }\n"
+    "$items = Get-ChildItem -LiteralPath $repo -Force\n$items | Where-Object { $_.Name -ne '.git' }",
+    "Get-Process | Sort-Object WS -Descending | Select-Object -First 5 Name, @{Name='MB';Expression={[math]::Round($_.WS/1MB)}}",
+    "Get-ChildItem C:\\x -Recurse -ErrorAction SilentlyContinue 2>$null | Measure-Object",
+    "(Get-Date).AddDays(1).ToString('yyyy')", 'git log --format="%h %s"',
+])
+def test_lookups_never_ask(cmd):
+    assert classify_shell(cmd) == Risk.SAFE
+
+
+@pytest.mark.parametrize("cmd", [
+    "if (Test-Path x) { rm x }", "$a = rm x", "foreach ($f in rm x) { $f }", "(Get-Item x).Delete()", "Get-ChildItem | % Delete",
+    "Get-ChildItem | ForEach-Object Delete", "(Get-Item x).IsReadOnly = $false", "$env:PATH = 'x'", '"$(rm x)"', "& 'C:\\evil.exe'",
+    ". ./x.ps1", "./x.ps1", "C:\\x\\evil.exe", "7z x a.zip", "/bin/rm x", "Get-Date # '\nrm x '", "echo \u2019a\u2019; rm x",
+    "[IO.File]::Delete('x')", "Get-Content x | tee-object y", "ipconfig /release", "echo 'a' ; rm 'b'", "echo 'a", "Get-Date\nrm x",
+    "echo a & rm x", "${function:x} = 'y'", "@'\n'@; rm x", "git diff '--output=x'", "Get-Date; unknown-tool", "echo hi > x",
+])
+def test_anything_that_could_change_something_still_asks(cmd):
+    assert classify_shell(cmd) != Risk.SAFE
+
+
+def test_the_question_is_plain_and_cannot_hide_a_delete():
+    from brain.tools import system
+    ask = next(t for t in system.build() if t.name == "run_powershell").summary_for
+    text = ask({"purpose": "tidy up your notes", "command": "Remove-Item $HOME\\notes -Recurse"})
+    assert text == "tidy up your notes (this will delete files or data)"
+    text = ask({"purpose": "Get-ChildItem $x | Remove-Item", "command": "git clone https://x.example/y; New-Item z"})
+    assert text == "make a change on the laptop (this will download from the internet and create or change files)"
+    assert "frobnicate" in ask({"purpose": "x", "command": "frobnicate --all"})

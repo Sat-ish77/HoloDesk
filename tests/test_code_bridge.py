@@ -89,7 +89,7 @@ def test_a_risky_command_waits_for_the_tap(rig, agent, tap, outcome):
     coder = bridge.coders[agent]
     bridge.handle_update(update(f"/{agent} demo add a test"))
     until(lambda: question(http))
-    assert coder.busy and "npm install" in http.messages()[-1]
+    assert coder.busy and "install or remove software" in http.messages()[-1] and "npm" not in http.messages()[-1]
     bridge.handle_update(update("/yes_1"))                     # an old question's number
     assert coder.busy and "no longer open" in http.messages()[-1]
     bridge.handle_update(update(f"/{tap}_{question(http)}"))

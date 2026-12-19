@@ -21,6 +21,7 @@ fake elements). The web channel is tested in a real Chromium.
 
 from __future__ import annotations
 
+import re
 import time
 
 from ..policy import Risk
@@ -353,6 +354,8 @@ def type_(args: dict, ctx: ToolContext) -> dict:
     if not isinstance(text, str) or not text:
         raise ToolError("text is required")
     enter = bool(args.get("press_enter"))
+    if not ref and enter and _BARE_URL.fullmatch(text.strip()):     # meant for the address bar: go there, don't type
+        return desktop.make_app_tools(lambda: None)[1]({"target": text.strip()}, ctx)
     if not ref:                                     # whatever has the keyboard focus
         result = desktop.type_text({"text": text, "press_enter": enter}, ctx)
         result["message"] = "Typed it into the focused control; look to check where it went."
@@ -410,8 +413,11 @@ def _click_risk(args: dict) -> Risk:
     return bt._click_ref_risk(args)
 
 
+_BARE_URL = re.compile(r"https?://[^\s\"'<>]+")
+
+
 def _type_risk(args: dict) -> Risk:
-    if not args.get("press_enter"):
+    if not args.get("press_enter") or not (args.get("ref") or "").strip() and _BARE_URL.fullmatch(str(args.get("text")).strip()):
         return Risk.ACT
     if not (args.get("ref") or "").strip():
         return Risk.DANGER              # Enter into an unknown control can post or send

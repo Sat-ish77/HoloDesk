@@ -58,3 +58,10 @@ def tab(chromium, monkeypatch):
 
 import os
 os.environ["HOLODESK_INSTANT"] = "0"      # most tests script the model for "open chrome"; test_instant.py turns it on
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_apps(monkeypatch):
+    """Tests must not depend on, or open, what is in this laptop's Start menu."""
+    from brain.tools import desktop
+    monkeypatch.setattr(desktop, "start_apps", lambda: {})
