@@ -55,3 +55,6 @@ def tab(chromium, monkeypatch):
     holder["open"] = lambda name: holder["page"].goto((FIXTURES / name).as_uri())
     yield holder
     context.close()
+
+import os
+os.environ["HOLODESK_INSTANT"] = "0"      # most tests script the model for "open chrome"; test_instant.py turns it on

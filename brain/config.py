@@ -81,6 +81,7 @@ class BrainConfig:
     max_turns: int = field(default_factory=lambda: _env_int("HOLODESK_MAX_TURNS", 12))
     # Check the answer of a task that acted against the screen (one fast-model call).
     verify: bool = field(default_factory=lambda: _env_bool("HOLODESK_VERIFY", True))
+    instant: bool = field(default_factory=lambda: _env_bool("HOLODESK_INSTANT", True))   # one-step commands skip the model
     tool_result_max_chars: int = field(default_factory=lambda: _env_int(
         "HOLODESK_TOOL_RESULT_MAX_CHARS", 4000))
     history_turns: int = field(default_factory=lambda: _env_int(

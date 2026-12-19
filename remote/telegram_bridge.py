@@ -26,6 +26,8 @@ import threading
 import time
 from pathlib import Path
 
+from remote.code_bridge import CodeBridge
+
 logger = logging.getLogger(__name__)
 
 MAX_AGE_SEC = 120
@@ -39,6 +41,7 @@ HELP = (
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
     "/call        I ring your phone and brief you\n"
+    "/claude      run Claude Code in one of your repos\n"
     "/whoami      your Telegram user ID\n\n"
     "Risky actions (delete, shutdown, unknown commands) wait for your 'yes'."
 )
@@ -104,6 +107,7 @@ class TelegramBridge(TelegramSender):
         self._offset = 0
         self._jobs: queue.Queue = queue.Queue(maxsize=20)
         self._warned: set[int] = set()
+        self.coder = CodeBridge(self.call, self.send_message, halted=lambda: engine.policy.halted)
         # Let tools and monitors reach the phone.
         engine.notify = self.notify
 
@@ -175,10 +179,16 @@ class TelegramBridge(TelegramSender):
             return self.send_message(chat_id, f"Your Telegram user ID is {user_id}.")
         if command == "/stop":
             self.engine.halt(f"telegram:{user_id}")
+            self.coder.stop()
             return self.send_message(chat_id, "⛔ Halted. I will refuse every action until /resume.")
         if command == "/resume":
             self.engine.resume(f"telegram:{user_id}")
             return self.send_message(chat_id, "✅ Resumed.")
+
+        if command == "/claude":
+            return self.coder.handle(chat_id, text)
+        if command.startswith(("/yes_", "/no_")):
+            return self.coder.answer(chat_id, command)
 
         if text and not command and self.engine.busy:
             # A task is running: these words are for it ("stop", "no, the other one"),
@@ -226,6 +236,8 @@ class TelegramBridge(TelegramSender):
             text = "Take a screenshot and send it to me."
         elif command == "/log":
             text = "Show the last 8 actions from the audit log."
+        elif command == "/claude":
+            return self.coder.handle(chat_id, text)
         elif command == "/call":
             phone = getattr(self.engine, "phone", None)
             if phone is None:

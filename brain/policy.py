@@ -99,7 +99,8 @@ _QUERY_ONLY = {
     "powercfg": re.compile(r"^\s*powercfg(\.exe)?\s+/(q|query|l|list|a|batteryreport|getactivescheme)\b", re.I),
     "python": re.compile(r"^\s*python\d?(\.exe)?\s+(--version|-V)\s*$", re.I),
     "pip": re.compile(r"^\s*pip\d?(\.exe)?\s+(list|show\b.*|--version|freeze)\s*$", re.I),
-    "git": re.compile(r"^\s*git(\.exe)?\s+(status|log|diff|branch|remote\s+-v|show|--version)\b", re.I),
+    "git": re.compile(r"^\s*git(\.exe)?\s+(?!.*\s--output)((status|log|diff|remote\s+-v|show|--version)\b|"
+                      r"branch(\s+(-a|-r|-v|-vv|--all|--list|--show-current))*\s*$)", re.I),
     "node": re.compile(r"^\s*node(\.exe)?\s+(--version|-v)\s*$", re.I),
     "npm": re.compile(r"^\s*npm(\.cmd)?\s+(ls|list|--version|-v|outdated)\b", re.I),
 }

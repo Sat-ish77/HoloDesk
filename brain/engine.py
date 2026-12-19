@@ -27,7 +27,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .config import BrainConfig, load_config
-from .llm import LLMBackend, LLMError, LLMResponse, make_backend, resolve_models
+from . import instant
+from .llm import LLMBackend, LLMError, LLMResponse, ToolCall, make_backend, resolve_models
 from .memory import MemoryStore
 from .policy import Decision, Policy, Risk, is_plain_no, is_yes
 from .tools.registry import Tool, ToolContext, ToolError, ToolRegistry, tokenize
@@ -217,7 +218,27 @@ class ReplyEngine:
                 # Anything else steers the task: "change the subject first", "no wait, say X
                 # instead". The held step is not run, so this is as safe as a cancel.
                 return self._finish(text, source, self._resume(task, pending, approved=False, said=text))
+            if self.cfg.instant and (done := self._instant(text, source, lang)):
+                return self._finish(text, source, done)
             return self._finish(text, source, self._run(self._new_task(text, source, lang)))
+
+    def _instant(self, text: str, source: str, lang: str) -> Reply | None:
+        """A one-step command run without the model. None: not one, or it
+        failed, and the model takes it from there."""
+        from agents.task_agent import APP_MAP
+        from .tools import desktop
+        call = instant.match(text, APP_MAP, desktop.front_title)
+        tool = self.registry.get(call[0]) if call else None
+        if tool is None:
+            return None
+        task = _Task(text, source, lang, [], {tool.name: tool})
+        content, _ = self._handle_call(ToolCall("instant", *call), task, self._ctx(task))
+        if not task.executed or not task.executed[-1]["ok"]:
+            return None
+        result = json.loads(content)
+        return Reply(text=str(result.get("message") or "Done."), language=lang, tool_calls=task.executed,
+                     photos=task.photos, verified=True if result.get("in_front") else None,
+                     evidence=str(result.get("window") or ""))
 
     def steer(self, text: str) -> None:
         """Words said while a task is running, from any thread. The loop reads

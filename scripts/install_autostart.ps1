@@ -23,14 +23,26 @@ if (-not $python) {
 }
 
 $action = New-ScheduledTaskAction -Execute $python -Argument "`"$repo\run_daemon.py`"" -WorkingDirectory $repo
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+# Two triggers. "At log on" starts it right away; the one-minute repeat is the
+# crash guard: Task Scheduler's own RestartCount only covers a failed START, not
+# a process that dies later. While the daemon runs, IgnoreNew makes it a no-op.
+$repeat = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 
-Register-ScheduledTask -TaskName "HoloDesk Daemon" -Action $action -Trigger $trigger `
-    -Settings $settings -Description "HoloDesk always-on brain and phone bridge" -Force | Out-Null
+$task = @{ TaskName = "HoloDesk Daemon"; Action = $action; Settings = $settings; Force = $true
+           Description = "HoloDesk always-on brain and phone bridge" }
+try {
+    Register-ScheduledTask @task -Trigger @($logon, $repeat) -ErrorAction Stop | Out-Null
+} catch {
+    # A log-on trigger needs Administrator on some PCs. The repeat alone still
+    # starts it within a minute of logging in.
+    Register-ScheduledTask @task -Trigger $repeat -ErrorAction Stop | Out-Null
+    Write-Host "Note: no log-on trigger (needs Administrator); it starts within a minute of log on."
+}
 
 Start-ScheduledTask -TaskName "HoloDesk Daemon"
 Write-Host "Installed. HoloDesk now starts at login using $python"

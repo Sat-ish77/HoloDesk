@@ -148,6 +148,14 @@ def _wait_for_app_window(name: str, before: dict[int, str], timeout: float = 8.0
     return next(((h, t) for h, t in _visible_windows() if want and want in t.lower()), None)
 
 
+def front_title() -> str:
+    try:
+        gui, _ = _win32()
+        return gui.GetWindowText(gui.GetForegroundWindow())
+    except Exception:
+        return ""
+
+
 def focus_window(args: dict, ctx: ToolContext) -> dict:
     hwnd, title = _find_window(args.get("title") or "")
     if not _focus(hwnd):
