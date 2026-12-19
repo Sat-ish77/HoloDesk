@@ -2,6 +2,7 @@
 Apply to an ElevateU job from the phone.
 
     /jobs        your ranked jobs        /apply_2     prepare it and show me the filled form
+    /jobs <role> search for a role
     /submit_N    send exactly that       /skip_N      don't
 
 Works on ElevateU's own pages in HoloDesk's Chrome and reads the data those
@@ -79,8 +80,9 @@ class ApplyError(Exception):
 
 
 # ---------------------------------------------------------------- ElevateU pages
-def load(page, path: str, api: str, seconds: int = 30) -> dict:
-    """Open an ElevateU page and return the JSON it loads from `api`."""
+def load(page, path: str, api: str, seconds: int = 30, then=None) -> dict:
+    """Open an ElevateU page and return the JSON it loads from `api`, if need
+    be after doing `then` on it (a search)."""
     box: list = []
 
     def keep(response):
@@ -88,7 +90,11 @@ def load(page, path: str, api: str, seconds: int = 30) -> dict:
             box.append(response)
     page.on("response", keep)
     try:
-        page.goto(BASE + path, wait_until="domcontentloaded", timeout=30000)
+        page.goto(BASE + path, wait_until="commit", timeout=30000)
+        if then:
+            page.wait_for_timeout(2500)
+            if "/login" not in page.url:
+                then(page)
         for _ in range(seconds * 2):
             if box:
                 return box[-1].json()
@@ -98,6 +104,14 @@ def load(page, path: str, api: str, seconds: int = 30) -> dict:
     finally:
         page.remove_listener("response", keep)
     raise ApplyError("ElevateU did not answer in time. Try again in a minute.")
+
+
+def search_for(role: str):
+    def go(page):
+        box = page.get_by_placeholder("Role, e.g. Backend Engineer")
+        box.fill(role, timeout=10000)
+        box.press("Enter")
+    return go
 
 
 def click_named(page, name: str) -> bool:
@@ -242,8 +256,10 @@ class JobApply:
     def handles(command: str) -> bool:
         return command == "/jobs" or command.startswith(("/apply_", "/submit_", "/skip_"))
 
-    def handle(self, chat_id: int, command: str) -> None:
+    def handle(self, chat_id: int, text: str) -> None:
+        command, _, role = text.partition(" ")
         word, _, number = command.lstrip("/").partition("_")
+        number = number or role.strip()
         try:
             if word != "skip" and self.engine.policy.halted:
                 raise ApplyError("Halted. /resume first.")
@@ -262,20 +278,27 @@ class JobApply:
             got = self._with_page(job)
         else:
             from browser import playwright_controller as pw
+            # The form's tab must survive until the user answers.
+            pw.keep_until = time.time() + PREVIEW_VALID_SEC if self._form is not None else 0.0
             got = pw.with_page(job, call_timeout=seconds)
         if not got.get("success"):
             raise ApplyError(str(got.get("response") or "The browser did not answer.")[:400])
         return got["value"]
 
-    def _jobs(self, chat_id: int, _: str) -> None:
-        self.jobs = self._on_page(lambda p: load(p, "/job", "/jobs/feed"))["jobs"][:8]
+    def _jobs(self, chat_id: int, role: str) -> None:
+        if role:
+            found = self._on_page(lambda p: load(p, "/job", "/jobs/search", 80, search_for(role)), 120)["jobs"]
+        else:
+            found = self._on_page(lambda p: load(p, "/job", "/jobs/feed"))["jobs"]
+        # Stable sort: ElevateU's ranking holds within each half.
+        self.jobs = sorted(found, key=lambda j: j.get("autofill") == "blocked")[:8]
         if not self.jobs:
-            raise ApplyError("ElevateU has no ranked jobs for you right now.")
-        self._send(chat_id, "Your top jobs\n\n" + "\n\n".join(
+            raise ApplyError("ElevateU found no jobs for that. Try /jobs data analyst")
+        self._send(chat_id, (f"Top jobs for {role}" if role else "Your top jobs") + "\n\n" + "\n\n".join(
             f"{n}. {j.get('title')} at {j.get('company')}\n{j.get('location') or 'location not given'} · "
             f"match {float(j.get('overall_score') or 0):.0f}"
-            + ("" if j.get("autofill") else " · may need you to apply by hand") + f"\n/apply_{n}"
-            for n, j in enumerate(self.jobs, 1)))
+            + (" · apply by hand" if j.get("autofill") == "blocked" else "") + f"\n/apply_{n}"
+            for n, j in enumerate(self.jobs, 1)) + ("" if role else "\n\nSearch: /jobs data analyst"))
 
     def _apply(self, chat_id: int, number: str) -> None:
         if not number.isdigit() or not 1 <= int(number) <= len(self.jobs):
@@ -296,9 +319,16 @@ class JobApply:
             if self._form is not None and not self._form.is_closed():
                 self._form.close()
             self._form = page.context.new_page()
-            self._form.goto(work["job"]["apply_url"], wait_until="domcontentloaded", timeout=45000)
-            self._form.wait_for_timeout(5000)
-            return scan(form_frame(self._form))
+            # "commit", then wait for the fields: "domcontentloaded" hung 45 s on a Greenhouse page that was ready in 3.
+            self._form.goto(work["job"]["apply_url"], wait_until="commit", timeout=30000)
+            found, before = [], -1
+            for _ in range(15):
+                self._form.wait_for_timeout(1500)
+                found = scan(form_frame(self._form))
+                if len(found) == before and any(f["type"] == "file" for f in found):
+                    break
+                before = len(found)
+            return found
         fields = self._on_page(open_form, 90)
         if not any(f["type"] == "file" for f in fields) or len(fields) < 3:
             raise ApplyError("That link has no application form I can fill: it may be a job board page or want an account "
@@ -368,7 +398,12 @@ class JobApply:
     def _skip(self, chat_id: int, number: str) -> None:
         self._current(number)
         self.ready = None
+        self._close_form()
         self._send(chat_id, "Skipped. Nothing was sent.")
+
+    def _close_form(self) -> None:
+        self._on_page(lambda p: self._form and not self._form.is_closed() and self._form.close())
+        self._form = None
 
     def _submit(self, chat_id: int, number: str) -> None:
         ready = self._current(number)
@@ -400,6 +435,7 @@ class JobApply:
         if not done:
             raise ApplyError("I pressed Submit, but the page did not confirm it. Check the picture (a captcha or a missing "
                              "answer is likely). I have not marked it as applied.")
+        self._close_form()
         tracked = self._on_page(lambda p: mark_applied(p, job["id"]), 90)
         self._send(chat_id, f"✅ Submitted: {job['title']} at {job['company']}. " + (
             "The ElevateU tracker says Applied." if tracked else "But the ElevateU tracker did not update; mark it there."))

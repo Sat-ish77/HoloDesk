@@ -441,3 +441,15 @@ def test_a_tool_that_needs_an_ok_is_held_by_the_same_policy_and_resumed():
     assert engine.policy.get_pending("voice").tool == "computer_task"
     assert engine.reply("yes").text == "It is sent."
     assert seen == [{"goal": "send the mail"}, {"goal": "send the mail", "approved": "click Send in the mail window"}]
+
+
+def test_a_reminder_is_not_looked_for_on_the_screen():
+    # Live: "remind me in 1 minute" took 34 s and answered that the screen did not show it.
+    from brain.policy import Risk
+    from brain.tools.registry import Tool
+    looks = []
+    engine, _, _ = make_engine([call("remind_me", text="x"), say("I'll remind you.")], extra_tools=[
+        Tool("remind_me", "Reminder.", lambda a, c: {"ok": True}, risk=Risk.ACT),
+        Tool("look", "Look.", lambda a, c: looks.append(1) or {"ok": True, "view": ""})])
+    engine.cfg.verify = True
+    assert engine.reply("remind me").text == "I'll remind you." and looks == []

@@ -115,6 +115,8 @@ class _Task:
     rest: list = field(default_factory=list)     # calls after it in the same model turn
 
 
+# These leave nothing on the screen to check; their own result is the proof.
+_OFF_SCREEN = {"remind_me", "reminders", "remember", "forget_memory", "notify_phone", "call_me"}
 _VIEW_MARK = "\n\nVIEW NOW (use only refs from this view):\n"
 _STOP_WORDS = re.compile(r"^(please\s+)?(stop|halt|abort|enough|cancel)( it| that| now| please)*$|\bstop\s*$|रोक|बन्द गर|\bruk\b|\broka\b",
                          re.IGNORECASE)
@@ -531,7 +533,7 @@ class ReplyEngine:
     def _check(self, task: _Task, final: str, ctx: ToolContext):
         """(verified, evidence, missing). verified is None when there is
         nothing to check or the check could not run; it never blocks a reply."""
-        acted = [c for c in task.executed if c.get("risk") != Risk.SAFE.value]
+        acted = [c for c in task.executed if c.get("risk") != Risk.SAFE.value and c["name"] not in _OFF_SCREEN]
         looker = self.registry.get("look")
         if not self.cfg.verify or not acted or looker is None or task.checks >= 2:
             return None, "", ""

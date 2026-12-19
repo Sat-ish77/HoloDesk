@@ -15,7 +15,7 @@ FORM = """<form onsubmit="event.preventDefault(); document.body.innerHTML = wind
 <fieldset><legend>Can you relocate?</legend><label><input type=radio name=r value=1>Yes</label><label><input type=radio name=r value=0>No</label></fieldset>
 <label>Social Security Number <input id=ssn></label><label>Visa status <input id=visa></label>
 <button type=submit>Submit application</button></form>"""
-ELEVATE = """<button onclick="fetch('/prep')">Prepare application</button><button onclick="fetch('/mark').then(() => 0)">Mark applied</button>
+ELEVATE = """<input placeholder="Role, e.g. Backend Engineer" onkeydown="event.key === 'Enter' && fetch('/api/jobs/search')"><button onclick="fetch('/prep')">Prepare application</button><button onclick="fetch('/mark').then(() => 0)">Mark applied</button>
 <a download="resume.pdf" href="data:application/pdf,x" id=dl></a><button onclick="dl.click()">Resume PDF</button>
 <script>const p = location.pathname; fetch(p === '/job' ? '/api/jobs/feed' : p.includes('profile') ? '/api/ats/profile' : '/api/jobs/7/workspace')</script>"""
 
@@ -30,13 +30,15 @@ def rig(chromium, tmp_path, monkeypatch):
         path = route.request.url.split(".org")[-1]
         if path == "/mark":
             draft["status"] = "submitted"
-        data = ({"jobs": [{"id": 7, "title": "Data Analyst", "company": "Acme", "overall_score": 91, "autofill": True}]} if "feed" in path
+        data = ({"jobs": [{"id": 7, "title": "Data Analyst", "company": "Acme", "overall_score": 91, "autofill": "blocked"}, *([{"id": 8, "title": "Found", "company": "B", "autofill": "supported"}] if "search" in path else [])]} if "feed" in path or "search" in path
                 else {"profile": {"legal_first_name": "Sam", "email": "sam@x.com", "user_id": "u"}} if "/api/ats" in path
                 else {"job": {"apply_url": "https://acme.test/apply"}, "application": draft} if "/api/" in path else None)
         route.fulfill(json=data) if data else route.fulfill(content_type="text/html", body=ELEVATE)
     context.route("https://www.elevateuapp.org/**", elevate)
     context.route("https://acme.test/**", lambda r: r.fulfill(content_type="text/html", body=FORM))
     page = context.new_page()
+    real_wait = type(page).wait_for_timeout
+    monkeypatch.setattr(type(page), "wait_for_timeout", lambda self, ms: real_wait(self, min(ms, 100)))
     engine, backend, _ = make_engine([])
     asked = []
 
@@ -104,4 +106,10 @@ def test_missing_answers_skip_stop_and_no_confirmation(rig):
     assert "did not confirm" in sent[-1] and draft["status"] == "draft"
     number = preview(flow)
     flow.handle(1, f"/skip_{number}")
-    assert flow.ready is None and draft["status"] == "draft"
+    assert flow.ready is None and flow._form is None and draft["status"] == "draft"
+
+
+def test_a_search_lists_fillable_jobs_first(rig):
+    flow, sent, *_ = rig
+    flow.handle(1, "/jobs data analyst")
+    assert sent[-1].index("Found at B") < sent[-1].index("Data Analyst at Acme") and "apply by hand" in sent[-1]

@@ -245,9 +245,25 @@ _DEAD_DRIVER_SIGNS = ("epipe", "broken pipe", "target page, context or browser h
                       "connection closed", "browser has been closed", "has been closed")
 
 
+# Two programs connected to one Chrome block each other's new tabs (live: the
+# always-on daemon made every other HoloDesk process hang). So an idle one lets go.
+IDLE_SEC = 30
+keep_until = 0.0        # set while a tab must stay ours, like a form waiting for approval
+
+
+def release() -> None:
+    """Disconnect from Chrome now, unless a tab is being kept. Chrome stays open."""
+    if controller._browser is not None and time.time() > keep_until:
+        controller.reset()
+
+
 def _worker_loop() -> None:
     while True:
-        fn, args, kwargs, box = _calls.get()
+        try:
+            fn, args, kwargs, box = _calls.get(timeout=IDLE_SEC)
+        except queue.Empty:
+            release()
+            continue
         try:
             box["result"] = fn(*args, **kwargs)
         except Exception as exc:

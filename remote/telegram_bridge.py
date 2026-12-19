@@ -264,7 +264,7 @@ class TelegramBridge(TelegramSender):
         elif command[1:] in self.coders:
             return self.coders[command[1:]].handle(chat_id, text)
         elif self.job_apply.handles(command):
-            return self.job_apply.handle(chat_id, command)
+            return self.job_apply.handle(chat_id, command + text[len(command):])
         elif command == "/call":
             phone = getattr(self.engine, "phone", None)
             if phone is None:

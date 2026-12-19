@@ -104,7 +104,8 @@ def main() -> int:
     alerts.start()
     if os.getenv("HOLODESK_BROWSER_AUTOMATION_ENABLED", "0") == "1":
         from browser import playwright_controller as pw      # after a reboot nothing else opens it
-        threading.Thread(target=pw.with_page, args=(lambda page: {"success": True},), daemon=True).start()
+        threading.Thread(target=lambda: (pw.with_page(lambda page: {"success": True}), pw.browser_call(pw.release)),
+                         daemon=True).start()
     monitors = Monitors(notify=bridge.notify, engine=engine)
     monitors.start()
     if engine.phone is not None and os.getenv("HOLODESK_CALL_TIMES"):

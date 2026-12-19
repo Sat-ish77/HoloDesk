@@ -71,6 +71,7 @@ def read_google() -> dict:
                      timeout=15000)
         return {"success": True, "mail": parse_mail(feed.text()), "events": parse_agenda(agenda.text()) if agenda.ok else []}
     got = pw.with_page(job)
+    pw.browser_call(pw.release)
     return got if got.get("success") else {"error": str(got.get("response") or "the browser did not answer")[:120]}
 
 
