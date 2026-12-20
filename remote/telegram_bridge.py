@@ -20,14 +20,18 @@ Security model:
 
 from __future__ import annotations
 
+import json
 import logging
-import queue
 import threading
 import time
 from pathlib import Path
 
+from brain.engine import _is_stop
+from brain.memory import redact_obj
+from brain.tools.registry import ToolContext
 from remote.code_bridge import CodeBridge, CodexBridge
 from remote.job_apply import JobApply
+from service.tasks import NORMAL, URGENT, Run, Tasks, Transient
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +45,7 @@ HELP = (
     "/screenshot  see the screen\n"
     "/ram         what uses memory, and what is safe to close\n"
     "/log         last actions I ran\n"
+    "/tasks       what is running, waiting or blocked\n"
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
     "/call        I ring your phone and brief you\n"
@@ -104,13 +109,17 @@ class TelegramSender:
 
 
 class TelegramBridge(TelegramSender):
-    def __init__(self, engine, token: str, allowed_ids: set[int], stt=None, session=None):
+    def __init__(self, engine, token: str, allowed_ids: set[int], stt=None, session=None, tasks: Tasks | None = None):
         super().__init__(token, allowed_ids, session=session)
         self.engine = engine
         self.stt = stt
         self.running = False
         self._offset = 0
-        self._jobs: queue.Queue = queue.Queue(maxsize=20)
+        self.tasks = tasks or Tasks()
+        self.tasks.say = self.send_message
+        self.tasks.halted = lambda: engine.policy.halted
+        self.tasks.hold = lambda: engine.awaiting("telegram")
+        self.tasks.kinds.update(chat=self._chat, command=self._command)
         self._warned: set[int] = set()
         self.health = None            # set by the daemon: /status without the model
         self.greeting = ""            # sent once Telegram is reachable: at boot the Wi-Fi is often not up yet
@@ -127,11 +136,12 @@ class TelegramBridge(TelegramSender):
     # ------------------------------------------------------------------
     def start(self) -> None:
         self.running = True
-        threading.Thread(target=self._worker, daemon=True, name="telegram-worker").start()
+        self.tasks.start()
         threading.Thread(target=self.poll_forever, daemon=True, name="telegram-poll").start()
 
     def stop(self) -> None:
         self.running = False
+        self.tasks.alive = False
 
     def poll_forever(self) -> None:
         backoff = 2
@@ -189,98 +199,136 @@ class TelegramBridge(TelegramSender):
             logger.warning("ignored Telegram message from unauthorised user %s", user_id)
             return
 
-        text = (msg.get("text") or "").strip()
-        command = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        key = f"tg:{update.get('update_id')}"          # Telegram repeats a message we did not confirm before a crash
+        voice = msg.get("voice") or msg.get("audio")
+        if voice:
+            # Off the polling thread: a spoken "stop" must get through while a task runs.
+            threading.Thread(target=self._heard, args=(chat_id, user_id, voice, key), daemon=True).start()
+        else:
+            self._said(chat_id, user_id, (msg.get("text") or "").strip(), key)
 
-        # Control commands run right here on the polling thread, so they work
-        # even while the worker is busy with a long request.
+    def _heard(self, chat_id: int, user_id: int, voice: dict, key: str) -> None:
+        text = self._transcribe_voice(voice)
+        if not text:
+            return self.send_message(chat_id, "I couldn't make out that voice note. Try again or type it.")
+        self.send_message(chat_id, f"🎙 {text}")
+        self._said(chat_id, user_id, text, key)
+
+    def _said(self, chat_id: int, user_id: int, text: str, key: str) -> None:
+        if not text:
+            return self.send_message(chat_id, "I can read text and voice notes. Send one of those.")
+        command = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        word, _, number = command[1:].partition("_")
+
+        # These answer at once, whatever the queue is doing.
         if command in ("/start", "/help"):
             return self.send_message(chat_id, HELP)
         if command == "/status" and self.health:
-            return self.send_message(chat_id, self.health())
+            return self.send_message(chat_id, f"{self.health()}\n\n{self.tasks.describe()}")
+        if command == "/screenshot":
+            threading.Thread(target=self._screenshot, args=(chat_id,), daemon=True).start()
+            return
+        if command == "/tasks":
+            return self.send_message(chat_id, self.tasks.describe())
+        if word in ("cancel", "retry") and number.isdigit():
+            done = getattr(self.tasks, word)(int(number))
+            return self.send_message(chat_id, f"#{number}: {'cancelled' if word == 'cancel' else 'back in the queue'}." if done
+                                     else f"#{number} is not open any more.")
         if command == "/whoami":
             return self.send_message(chat_id, f"Your Telegram user ID is {user_id}.")
         if command == "/stop":
             self.engine.halt(f"telegram:{user_id}")
             for coder in self.coders.values():
                 coder.stop()
-            return self.send_message(chat_id, "⛔ Halted. I will refuse every action until /resume.")
+            parked = self.tasks.stop_all()
+            return self.send_message(chat_id, "⛔ Halted. I will refuse every action until /resume."
+                                     + (f" {parked} waiting task(s) will not start by themselves: /tasks." if parked else ""))
         if command == "/resume":
             self.engine.resume(f"telegram:{user_id}")
             return self.send_message(chat_id, "✅ Resumed.")
-
         if command[1:] in self.coders:
             return self.coders[command[1:]].handle(chat_id, text)
         if command.startswith(("/yes_", "/no_")):
             if not any(coder.answer(command) for coder in self.coders.values()):
                 self.send_message(chat_id, "That question is no longer open.")
             return
+        if not command and _is_stop(text) and self.tasks.running:
+            self.engine.steer("stop")
+            self.tasks.stop_current()
+            return
 
-        if text and not command and self.engine.busy:
-            # A task is running: these words are for it ("stop", "no, the other one"),
-            # read between its steps. Queued, they would run as a new task afterwards.
-            self.engine.steer(text)
-            return self.send_message(chat_id, "Passed to the task that is running.")
+        if command:
+            if not (self.job_apply.handles(command) or command in ("/status", "/ram", "/log", "/call")):
+                return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
+            tap = word in ("submit", "skip")
+            self._queue(chat_id, "command", command + text[len(command):], key, URGENT if tap else NORMAL)
+        else:
+            # Words answer an open question; otherwise they are a task of their own, never mixed into the running one.
+            self._queue(chat_id, "chat", text, key, URGENT if self.engine.awaiting("telegram") else NORMAL)
 
-        voice = msg.get("voice") or msg.get("audio")
-        if not text and not voice:
-            return self.send_message(chat_id, "I can read text and voice notes. Send one of those.")
+    def _queue(self, chat_id: int, kind: str, text: str, key: str, priority: int) -> None:
+        busy = self.tasks.running
+        number = self.tasks.add(kind, text, {"text": text}, chat_id, priority, key)
+        if number and busy and priority != URGENT:
+            self.send_message(chat_id, f"⏳ Queued as #{number}, after #{busy['id']} {busy['title']}.")
+
+    def _screenshot(self, chat_id: int) -> None:
         try:
-            self._jobs.put_nowait({"chat_id": chat_id, "text": text, "command": command,
-                                   "voice": voice})
-        except queue.Full:
-            self.send_message(chat_id, "I'm backed up with requests. Try again in a moment.")
+            shot = self.engine.registry.get("take_screenshot").handler({}, ToolContext(source="telegram"))
+            self.send_photo(chat_id, shot["photo_path"])
+        except Exception as e:
+            self.send_message(chat_id, f"I couldn't take a picture of the screen: {e}")
 
-    def _worker(self) -> None:
-        while self.running:
-            try:
-                job = self._jobs.get(timeout=1)
-            except queue.Empty:
-                continue
-            try:
-                self.process(job)
-            except Exception as e:
-                logger.exception("Telegram job failed")
-                self.send_message(job["chat_id"], f"Something broke while handling that: {e}")
+    # ------------------------------------------------------------------
+    # The two kinds of task that come from a message
+    # ------------------------------------------------------------------
+    def _command(self, run: Run) -> None:
+        text = run.args["text"]
+        command = text.split()[0]
+        if self.job_apply.handles(command):
+            return run.step("working", lambda: self.job_apply.handle(run.chat_id, text))
+        if command == "/call":
+            phone = getattr(self.engine, "phone", None)
+            return self.send_message(run.chat_id, "Phone calls are not set up: fill the TWILIO_* lines in .env." if phone is None
+                                     else "Calling you now." if phone.call_async() else "A call is already in progress.")
+        self._reply(run, {"/ram": "ram audit", "/log": "Show the last 8 actions from the audit log."}.get(
+            command, "Give me a short laptop status report: CPU, RAM, disk, battery, active window."))
 
-    def process(self, job: dict) -> None:
-        chat_id, text, command = job["chat_id"], job["text"], job["command"]
+    def _chat(self, run: Run) -> None:
+        self._reply(run, run.args["text"])
+
+    def _reply(self, run: Run, text: str) -> None:
         try:
-            self.call("sendChatAction", chat_id=chat_id, action="typing")
+            self.call("sendChatAction", chat_id=run.chat_id, action="typing")
         except Exception:
             pass
 
-        if job.get("voice"):
-            text = self._transcribe_voice(job["voice"])
-            if not text:
-                return self.send_message(chat_id, "I couldn't make out that voice note. Try again or type it.")
-            self.send_message(chat_id, f"🎙 {text}")
+        def note(source: str, step: dict) -> None:
+            if source == "telegram":
+                steps = run.saved.get("steps", [])
+                if steps and steps[-1]["state"] == "started":
+                    steps = steps[:-1]
+                run.save("steps", steps + [redact_obj(step)])
 
-        if command == "/status":
-            text = "Give me a short laptop status report: CPU, RAM, disk, battery, active window."
-        elif command == "/screenshot":
-            text = "Take a screenshot and send it to me."
-        elif command == "/ram":
-            text = "ram audit"
-        elif command == "/log":
-            text = "Show the last 8 actions from the audit log."
-        elif command[1:] in self.coders:
-            return self.coders[command[1:]].handle(chat_id, text)
-        elif self.job_apply.handles(command):
-            return self.job_apply.handle(chat_id, command + text[len(command):])
-        elif command == "/call":
-            phone = getattr(self.engine, "phone", None)
-            if phone is None:
-                return self.send_message(chat_id, "Phone calls are not set up: fill the TWILIO_* lines in .env.")
-            return self.send_message(chat_id, "Calling you now." if phone.call_async()
-                                     else "A call is already in progress.")
-        elif command:
-            return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
-
-        reply = self.engine.reply(text, source="telegram")
-        self.send_message(chat_id, reply.text)
-        for photo in reply.photos:
-            self.send_photo(chat_id, photo)
+        def ask():
+            asked = text
+            if steps := run.saved.get("steps"):
+                asked += ("\n\n(This request was cut off and is being carried on. Steps already taken: "
+                          + json.dumps(steps[-12:], ensure_ascii=False)[:3000]
+                          + ". Do not repeat a step that is done. One marked started may or may not have happened: look first, and if "
+                            "you cannot tell, say so instead of doing it again.)")
+            reply = self.engine.reply(asked, source="telegram")
+            if reply.transient:
+                raise Transient(reply.text)
+            return {"text": reply.text, "photos": reply.photos}
+        self.engine.on_step = note
+        try:
+            reply = run.step("answer", ask)
+        finally:
+            self.engine.on_step = None
+        self.send_message(run.chat_id, reply["text"])
+        for photo in reply["photos"]:
+            self.send_photo(run.chat_id, photo)
 
     def _transcribe_voice(self, voice: dict) -> str:
         if self.stt is None or not getattr(self.stt, "ready", False):

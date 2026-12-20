@@ -1,3 +1,5 @@
+import itertools
+import threading
 import time
 
 from brain.llm import LLMResponse
@@ -44,13 +46,16 @@ class FakeSTT:
         return {"text": "क्रोम खोल", "language": "ne"}
 
 
+_ids = itertools.count(1)
+
+
 def update(text=None, user=OWNER, chat_type="private", age=0, voice=None):
     msg = {"chat": {"id": user, "type": chat_type}, "from": {"id": user}, "date": time.time() - age}
     if text is not None:
         msg["text"] = text
     if voice:
         msg["voice"] = voice
-    return {"update_id": 1, "message": msg}
+    return {"update_id": next(_ids), "message": msg}
 
 
 def make_bridge(script, stt=None):
@@ -61,8 +66,10 @@ def make_bridge(script, stt=None):
 
 
 def drain(bridge):
-    while not bridge._jobs.empty():
-        bridge.process(bridge._jobs.get_nowait())
+    for t in threading.enumerate():
+        if t.daemon and getattr(t, '_target', None) in (bridge._heard, bridge._screenshot):
+            t.join(5)
+    bridge.tasks.drain()
 
 
 def test_owner_command_runs_through_the_engine():
@@ -78,7 +85,7 @@ def test_stranger_is_ignored_and_runs_nothing():
     bridge.handle_update(update("open chrome", user=STRANGER))
     bridge.handle_update(update("open chrome", user=STRANGER))
     drain(bridge)
-    assert log == [] and bridge._jobs.empty()
+    assert log == [] and not bridge.tasks.listed("queued")
     assert len(http.messages()) == 1 and "private" in http.messages()[0]   # told once, then silence
 
 
@@ -133,14 +140,21 @@ def test_voice_note_is_transcribed_and_echoed_back():
     assert http.messages() == ["🎙 क्रोम खोल", "क्रोम खुल्यो।"]
 
 
-def test_screenshot_photo_is_sent_back(tmp_path):
+def test_screenshot_and_status_answer_while_a_task_runs(tmp_path):
+    bridge, http, _, engine = make_bridge([])
     photo = tmp_path / "s.png"
     photo.write_bytes(b"png")
-    bridge, http, _, _ = make_bridge([LLMResponse(content="Here.")])
-    bridge.engine.reply = lambda text, source: type("R", (), {"text": "Here.", "photos": [str(photo)]})()
-    bridge.handle_update(update("/screenshot"))
-    drain(bridge)
+    engine.registry.get("take_screenshot").handler = lambda args, ctx: {"photo_path": str(photo)}
+    bridge.health = lambda: "healthy"
+    bridge.tasks.running = {"id": 7, "title": "a long one", "began": time.time()}
+    with engine._lock:                               # the engine is busy
+        bridge.handle_update(update("/screenshot"))
+        bridge.handle_update(update("/status"))
+        for t in threading.enumerate():
+            if getattr(t, "_target", None) == bridge._screenshot:
+                t.join(5)
     assert any(method == "sendPhoto" for method, _ in http.sent)
+    assert "healthy" in http.messages()[-1] and "#7 a long one" in http.messages()[-1]
 
 
 def test_notify_reaches_every_allowed_user_and_long_text_is_chunked():
@@ -170,14 +184,49 @@ def test_disk_and_sustained_ram_alerts():
     assert m.check_once({}) == []                                         # missing sensors are fine
 
 
-def test_a_message_sent_while_a_task_runs_steers_it_instead_of_queueing():
-    bridge, http, log, engine = make_bridge([])
-    engine._lock.acquire()                           # a task is running
+def test_a_message_sent_while_a_task_runs_is_its_own_task_and_only_stop_reaches_it():
+    bridge, http, log, engine = make_bridge([say("Two."), say("Three.")])
+    bridge.tasks.running = {"id": 1, "title": "one", "began": time.time()}
+    bridge.handle_update(update("what is two"))
+    assert engine._steer.empty() and "Queued as #1" in http.messages()[-1]
+    bridge.handle_update(update("stop"))
+    assert engine._steer.get_nowait() == "stop" and bridge.tasks.stopping.is_set()
+    assert len(bridge.tasks.listed("queued")) == 1                       # only the running one was stopped
+    bridge.handle_update(update("what is three"))
+    bridge.tasks.running = None
+    drain(bridge)
+    assert http.messages()[-2:] == ["Two.", "Three."]
+
+
+def test_an_open_question_waits_for_its_answer_and_a_queued_task_does_not_answer_it():
+    bridge, http, log, _ = make_bridge([call("delete_path", path="~/a.txt"), say("Deleted."), say("Hello.")])
+    bridge.handle_update(update("delete a.txt"))
+    bridge.handle_update(update("say hello"))        # sent before the question came up
+    drain(bridge)
+    assert "need your OK" in http.messages()[-1] and len(bridge.tasks.listed("queued")) == 1
+    bridge.handle_update(update("yes"))
+    drain(bridge)
+    assert log == [("delete_path", {"path": "~/a.txt"})] and http.messages()[-2:] == ["Deleted.", "Hello."]
+
+
+def test_the_same_telegram_message_is_never_run_twice():
+    bridge, http, log, _ = make_bridge([call("open_app", name="chrome"), say("Open."), call("open_app", name="chrome"), say("Open.")])
+    message = update("open the chrome thing")
+    bridge.handle_update(message)
+    drain(bridge)
+    bridge.handle_update(message)                    # sent again after a restart
+    drain(bridge)
+    assert len(log) == 1
+
+
+def test_a_task_cut_off_by_a_crash_is_told_what_it_already_did():
+    bridge, http, log, engine = make_bridge([call("open_app", name="chrome"), lambda m, t: (_ for _ in ()).throw(SystemExit)])
+    bridge.handle_update(update("get chrome ready for me"))
     try:
-        bridge.handle_update(update("stop"))
-        assert bridge._jobs.empty() and engine._steer.get_nowait() == "stop"
-        assert http.messages() == ["Passed to the task that is running."]
-        bridge.handle_update(update("/status"))      # commands still queue
-        assert not bridge._jobs.empty()
-    finally:
-        engine._lock.release()
+        drain(bridge)
+    except SystemExit:                               # the process dies here
+        pass
+    bridge.tasks.recover()
+    engine.backend.script = [lambda m, t: say("carried on" if '"open_app"' in m[-1]["content"] and "Do not repeat" in m[-1]["content"] else "lost")]
+    drain(bridge)
+    assert "Carrying on" in http.messages()[-2] and http.messages()[-1] == "carried on"

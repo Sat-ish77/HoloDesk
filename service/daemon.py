@@ -95,9 +95,10 @@ def main() -> int:
     from remote.telegram_bridge import TelegramBridge
     from service.alerts import Alerts
     from service.monitors import Monitors
+    from service.tasks import Tasks
     from speech.stt import CloudSTT
 
-    bridge = TelegramBridge(engine, cfg.telegram_token, cfg.telegram_allowed_ids, stt=CloudSTT())
+    bridge = TelegramBridge(engine, cfg.telegram_token, cfg.telegram_allowed_ids, stt=CloudSTT(), tasks=Tasks(DATA / "tasks.db"))
     alerts = Alerts(bridge.notify)
     bridge.health = alerts.health
     bridge.greeting = "🟢 HoloDesk is online. /help shows what I can do."

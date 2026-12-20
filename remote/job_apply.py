@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from urllib.parse import quote_plus
 
+from service.tasks import Transient
+
 logger = logging.getLogger(__name__)
 
 BASE = "https://www.elevateuapp.org"
@@ -82,6 +84,7 @@ _SCAN = r"""() => {
 
 
 class ApplyError(Exception):
+    transient = False
     """Something to tell the user, in plain words."""
 
 
@@ -285,6 +288,8 @@ class JobApply:
                 raise ApplyError("Halted. /resume first.")
             getattr(self, f"_{word}")(chat_id, number)
         except ApplyError as e:
+            if e.transient and word in ("jobs", "apply"):       # nothing was sent yet: the queue tries again
+                raise Transient(str(e)) from e
             self._send(chat_id, str(e))
 
     def _on_page(self, fn, seconds: int = 60):
@@ -293,7 +298,7 @@ class JobApply:
             try:
                 return {"success": True, "value": fn(page)}
             except ApplyError as e:
-                return {"success": False, "response": str(e)}
+                return {"success": False, "response": str(e), "final": True}
         if self._with_page:
             got = self._with_page(job)
         else:
@@ -302,7 +307,9 @@ class JobApply:
             pw.keep_until = time.time() + PREVIEW_VALID_SEC if self._form is not None else 0.0
             got = pw.with_page(job, call_timeout=seconds)
         if not got.get("success"):
-            raise ApplyError(str(got.get("response") or "The browser did not answer.")[:400])
+            error = ApplyError(str(got.get("response") or "The browser did not answer.")[:400])
+            error.transient = not got.get("final")
+            raise error
         return got["value"]
 
     def _jobs(self, chat_id: int, role: str) -> None:

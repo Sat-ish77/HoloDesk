@@ -93,6 +93,7 @@ class Reply:
     # something the screen does not show. None: nothing to check.
     verified: bool | None = None
     evidence: str = ""
+    transient: bool = False                      # the model was out of reach: worth another try
 
 
 @dataclass
@@ -189,6 +190,7 @@ class ReplyEngine:
         self._approved_retry = None     # (source, call signature, time) of a confirmed action that failed
         self._paused: dict[str, _Task] = {}             # source -> task waiting for the user's yes
         self._steer: queue.Queue = queue.Queue()        # words said while a task runs
+        self.on_step = None             # (source, record) around every step that changes something
 
     def _ensure_models(self) -> None:
         """Pick models on first use, not at startup: the overlay must launch
@@ -272,6 +274,10 @@ class ReplyEngine:
     def busy(self) -> bool:
         return self._lock.locked()
 
+    def awaiting(self, source: str) -> bool:
+        """Is a question open that the user's next words would answer?"""
+        return source in self._paused and self.policy.get_pending(source) is not None
+
     def stop_requested(self) -> bool:
         """For long-running tools: has the user said stop since this step began?"""
         return any(_is_stop(s) for s in list(self._steer.queue))
@@ -329,7 +335,7 @@ class ReplyEngine:
                         "Your last tool call was malformed. Call one tool at a time with a "
                         "valid JSON object of arguments, or answer in plain text.")})
                     continue
-                return Reply(ok=False, language=lang, tool_calls=task.executed, photos=task.photos, text=_t(
+                return Reply(ok=False, transient=True, language=lang, tool_calls=task.executed, photos=task.photos, text=_t(
                     lang,
                     "I couldn't reach my language model just now, so I didn't do anything.",
                     "अहिले मेरो भाषा मोडेलसँग सम्पर्क हुन सकेन, त्यसैले मैले केही गरिनँ।",
@@ -481,6 +487,9 @@ class ReplyEngine:
             self.policy.audit({**record, "ok": None})
             return "", self._ask(tool.summary_for(call.arguments), call, task)
 
+        step = {"tool": call.name, "arguments": call.arguments, "state": "started"}
+        if self.on_step and risk != Risk.SAFE:
+            self.on_step(source, step)              # on disk before it happens: a crash now must not repeat it
         result_obj = self._execute(tool, call.arguments, ctx)
         if isinstance(result_obj, dict) and result_obj.get("needs_ok") and not approved:
             if task.granted is not None:
@@ -490,6 +499,8 @@ class ReplyEngine:
             call.arguments = {**call.arguments, "approved": str(result_obj["needs_ok"])}
             return "", self._ask(str(result_obj["needs_ok"]), call, task)
         ok = not (isinstance(result_obj, dict) and result_obj.get("ok") is False)
+        if self.on_step and risk != Risk.SAFE:
+            self.on_step(source, {**step, "state": "done" if ok else "failed"})
         self.policy.audit({**record, "ok": ok})
         task.executed.append({"name": call.name, "arguments": call.arguments, "ok": ok, "risk": risk.value})
         if approved and not ok:
