@@ -9,10 +9,14 @@ scripted responses so the engine can be tested with no network and no key.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
+
+from .budget import meter
 
 
 class LLMError(RuntimeError):
@@ -97,6 +101,7 @@ class OpenAICompatibleBackend(LLMBackend):
         self.default_model = default_model
         self.timeout_sec = timeout_sec
         self._session = session
+        self._answers: OrderedDict[str, LLMResponse] = OrderedDict()    # the same question again costs nothing
 
     def _http(self):
         if self._session is None:
@@ -117,6 +122,11 @@ class OpenAICompatibleBackend(LLMBackend):
         if str(payload["model"]).startswith(("gpt-5", "o1", "o3", "o4")):
             payload["max_completion_tokens"] = payload.pop("max_tokens")
             payload.pop("temperature")
+        # Only plain questions: a step of a running task must look again.
+        same = None if tools else hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        if same in self._answers:
+            return self._answers[same]
+        meter().check()
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -152,10 +162,17 @@ class OpenAICompatibleBackend(LLMBackend):
                 message = data["choices"][0]["message"]
             except Exception as e:
                 raise LLMError(f"malformed response: {e}")
-            return LLMResponse(
+            if "groq.com" not in self.base_url:         # the free tier
+                meter().add(str(payload["model"]), data.get("usage") or {})
+            answer = LLMResponse(
                 content=(message.get("content") or "").strip(),
                 tool_calls=_parse_tool_calls(message.get("tool_calls")),
             )
+            if same:
+                self._answers[same] = answer
+                while len(self._answers) > 100:
+                    self._answers.popitem(last=False)
+            return answer
         raise LLMError(last_error or "LLM request failed")
 
 

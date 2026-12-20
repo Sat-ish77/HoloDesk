@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+from brain.budget import meter
 from brain.llm import LLMError
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,10 @@ class Stopped(Exception):
     pass
 
 
+class Yielded(Exception):
+    """Background work steps aside for something you asked for."""
+
+
 RETRY = (Transient, LLMError, ConnectionError, TimeoutError)
 
 
@@ -49,11 +54,13 @@ class Run:
     def __init__(self, tasks: "Tasks", row: dict):
         self.tasks, self.id, self.chat_id = tasks, row["id"], row["chat_id"]
         self.args, self.saved = json.loads(row["args"]), json.loads(row["saved"])
-        self.resumed = bool(self.saved)
+        self.background = row["priority"] == BACKGROUND
 
     def check(self) -> None:
         if self.tasks.stopping.is_set() or self.tasks.halted():
             raise Stopped
+        if self.background and any(t["priority"] < BACKGROUND for t in self.tasks.listed("queued")):
+            raise Yielded
 
     def step(self, name: str, fn):
         """fn() once; its JSON result is kept, and returned as is after a restart."""
@@ -238,11 +245,15 @@ class Tasks:
         self.running = {**task, "began": time.time(), "beat": time.time() + BEAT_AFTER - BEAT_EVERY}
         self.update(task["id"], state="running")
         name = f"#{task['id']} {task['title']}"
+        meter().task = bill = f"{task['id']}:{task['created']:.0f}"
         try:
             final = self.kinds[task["kind"]](Run(self, task))
             self.update(task["id"], state="done", step="", note=str(final or "")[:500])
             if final:
-                self.say(task["chat_id"], f"✅ {name}\n{final}")
+                cost = meter().line(bill)
+                self.say(task["chat_id"], f"✅ {name}\n{final}" + (f"\n\n({cost})" if cost else ""))
+        except Yielded:
+            self.update(task["id"], state="queued")
         except Stopped:
             self.update(task["id"], state="stopped")
             self.say(task["chat_id"], f"⏹ Stopped {name}. /retry_{task['id']} carries on where it was.")
@@ -254,6 +265,7 @@ class Tasks:
             self.say(task["chat_id"], f"❗ {name} is blocked: {why}\n/retry_{task['id']}   /cancel_{task['id']}")
         finally:
             self.running = None
+            meter().task = ""
 
     def beat(self, now: float) -> None:
         task = self.running

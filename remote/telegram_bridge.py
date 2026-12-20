@@ -22,15 +22,19 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
 
+from brain.budget import meter
 from brain.engine import _is_stop
 from brain.memory import redact_obj
 from brain.tools.registry import ToolContext
 from remote.code_bridge import CodeBridge, CodexBridge
-from remote.job_apply import JobApply
+from jobs.agent import JobAgent
+from jobs.store import Store
+from service.night import Night
 from service.tasks import NORMAL, URGENT, Run, Tasks, Transient
 
 logger = logging.getLogger(__name__)
@@ -49,9 +53,13 @@ HELP = (
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
     "/call        I ring your phone and brief you\n"
+    "/hunt        find jobs and get the papers ready\n"
+    "/cards       open the job cards on the laptop\n"
+    "/report      jobs today, and what is due\n"
     "/jobs        your ElevateU jobs; nothing is sent without your tap\n"
     "/claude      run Claude Code in one of your repos\n"
     "/codex       the same with Codex\n"
+    "/night       small coding tasks for tonight\n"
     "/whoami      your Telegram user ID\n\n"
     "Risky actions (delete, shutdown, unknown commands) wait for your 'yes'."
 )
@@ -82,11 +90,13 @@ class TelegramSender:
             raise RuntimeError(f"Telegram {method} failed: {data.get('description')}")
         return data.get("result")
 
-    def send_message(self, chat_id: int, text: str) -> None:
+    def send_message(self, chat_id: int, text: str, buttons: list[tuple[str, str]] = ()) -> None:
         text = (text or "").strip() or "(empty reply)"
         for i in range(0, len(text), _CHUNK):
             try:
-                self.call("sendMessage", chat_id=chat_id, text=text[i:i + _CHUNK])
+                last = buttons and i + _CHUNK >= len(text)
+                self.call("sendMessage", chat_id=chat_id, text=text[i:i + _CHUNK], **({"reply_markup": {"inline_keyboard": [
+                    [{"text": label, "callback_data": command} for label, command in buttons]]}} if last else {}))
             except Exception as e:
                 logger.warning("sendMessage failed: %s", e)
                 return
@@ -102,6 +112,16 @@ class TelegramSender:
         except Exception as e:
             logger.warning("sendPhoto failed: %s", e)
 
+    def send_file(self, chat_id: int, path: str, caption: str = "") -> None:
+        try:
+            with open(path, "rb") as f:
+                resp = self._http().post(f"{self.api}/sendDocument", data={"chat_id": chat_id, "caption": caption[:900]},
+                                         files={"document": (Path(path).name, f)}, timeout=60)
+            if not resp.json().get("ok"):
+                logger.warning("sendDocument failed: %s", resp.text[:200])
+        except Exception as e:
+            logger.warning("sendDocument failed: %s", e)
+
     def notify(self, text: str) -> None:
         """Push a message to every allowed user."""
         for user_id in self.allowed_ids:
@@ -109,17 +129,13 @@ class TelegramSender:
 
 
 class TelegramBridge(TelegramSender):
-    def __init__(self, engine, token: str, allowed_ids: set[int], stt=None, session=None, tasks: Tasks | None = None):
+    def __init__(self, engine, token: str, allowed_ids: set[int], stt=None, session=None, tasks: Tasks | None = None,
+                 store: Store | None = None):
         super().__init__(token, allowed_ids, session=session)
         self.engine = engine
         self.stt = stt
         self.running = False
         self._offset = 0
-        self.tasks = tasks or Tasks()
-        self.tasks.say = self.send_message
-        self.tasks.halted = lambda: engine.policy.halted
-        self.tasks.hold = lambda: engine.awaiting("telegram")
-        self.tasks.kinds.update(chat=self._chat, command=self._command)
         self._warned: set[int] = set()
         self.health = None            # set by the daemon: /status without the model
         self.greeting = ""            # sent once Telegram is reachable: at boot the Wi-Fi is often not up yet
@@ -127,7 +143,15 @@ class TelegramBridge(TelegramSender):
         self._last_ok = time.time()
         self.coders = {c.command: c(self.call, self.send_message, halted=lambda: engine.policy.halted)
                        for c in (CodeBridge, CodexBridge)}
-        self.job_apply = JobApply(engine, self.send_message, self.send_photo)
+        self.tasks = tasks or Tasks()
+        self.tasks.say = self.send_message
+        self.tasks.halted = lambda: engine.policy.halted
+        self.tasks.hold = lambda: engine.awaiting("telegram")
+        self.tasks.kinds.update(chat=self._chat, command=self._command)
+        self.store = store or Store(":memory:")
+        self.job_apply = JobAgent(engine, self.send_message, self.send_photo, store=self.store, tasks=self.tasks, file=self.send_file)
+        self.night = Night(self.store, halted=lambda: engine.policy.halted)
+        self.job_apply.report_lines += [lambda: (f"🤖 {said}" if (said := meter().line()) else "")]
         # Let tools and monitors reach the phone.
         engine.notify = self.notify
 
@@ -149,7 +173,7 @@ class TelegramBridge(TelegramSender):
             self.beat += 1
             try:
                 updates = self.call("getUpdates", http_timeout=65, offset=self._offset,
-                                    allowed_updates=["message"], timeout=50)
+                                    allowed_updates=["message", "callback_query"], timeout=50)
                 backoff = 2
                 self._reachable()
             except Exception as e:
@@ -177,6 +201,13 @@ class TelegramBridge(TelegramSender):
     # Incoming
     # ------------------------------------------------------------------
     def handle_update(self, update: dict) -> None:
+        if tap := update.get("callback_query"):          # a button is the same as sending its command
+            try:
+                self.call("answerCallbackQuery", callback_query_id=tap.get("id"))
+            except Exception:
+                pass
+            update = {"update_id": update.get("update_id"), "message": {
+                "chat": (tap.get("message") or {}).get("chat"), "from": tap.get("from"), "text": tap.get("data"), "date": time.time()}}
         msg = update.get("message") or {}
         chat = msg.get("chat") or {}
         user = msg.get("from") or {}
@@ -257,10 +288,12 @@ class TelegramBridge(TelegramSender):
             self.tasks.stop_current()
             return
 
+        if not command and re.match(r"\s*\d\s*[).:\-]?\s", text) and (self.store.note("asked") or {}).get("questions"):
+            return self._queue(chat_id, "command", "/answers " + text, key, URGENT)
         if command:
-            if not (self.job_apply.handles(command) or command in ("/status", "/ram", "/log", "/call")):
+            if not (self.job_apply.handles(command) or command in ("/status", "/ram", "/log", "/call", "/night")):
                 return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
-            tap = word in ("submit", "skip")
+            tap = word in ("submit", "skip", "drop", "cards", "report", "followups")
             self._queue(chat_id, "command", command + text[len(command):], key, URGENT if tap else NORMAL)
         else:
             # Words answer an open question; otherwise they are a task of their own, never mixed into the running one.
@@ -286,7 +319,13 @@ class TelegramBridge(TelegramSender):
         text = run.args["text"]
         command = text.split()[0]
         if self.job_apply.handles(command):
+            if command == "/hunt":                    # saves its own steps
+                return self.job_apply.handle(run.chat_id, text, run)
             return run.step("working", lambda: self.job_apply.handle(run.chat_id, text))
+        if command == "/night":
+            if text.split()[-1].lower() == "run":
+                return self.night.handle(text, run)
+            return self.send_message(run.chat_id, self.night.handle(text))
         if command == "/call":
             phone = getattr(self.engine, "phone", None)
             return self.send_message(run.chat_id, "Phone calls are not set up: fill the TWILIO_* lines in .env." if phone is None
@@ -326,7 +365,8 @@ class TelegramBridge(TelegramSender):
             reply = run.step("answer", ask)
         finally:
             self.engine.on_step = None
-        self.send_message(run.chat_id, reply["text"])
+        cost = meter().line(meter().task)
+        self.send_message(run.chat_id, reply["text"] + (f"\n\n({cost})" if cost else ""))
         for photo in reply["photos"]:
             self.send_photo(run.chat_id, photo)
 

@@ -86,6 +86,7 @@ class Alerts(threading.Thread):
         self.notify, self.google, self.state_path = notify, google, state
         self.ping_hour = int(os.getenv("HOLODESK_PING_HOUR", "9")) if ping_hour is None else ping_hour
         self.started = time.time()
+        self.brief = lambda: ""           # set by the daemon
         self.running = True
         self.google_note = "not checked yet"
         self.events: list[dict] = []
@@ -131,7 +132,7 @@ class Alerts(threading.Thread):
         if now.hour >= self.ping_hour and self.state.get("pinged") != today:
             self.state["pinged"] = today
             self._save()
-            self.notify("☀️ HoloDesk is up.\n" + self.health())
+            self.notify("\n".join(filter(None, ["☀️ HoloDesk is up.", self.health(), self.brief()])))
 
     def _mail(self, rows: list[dict]) -> None:
         seen = self.state.get("mail")

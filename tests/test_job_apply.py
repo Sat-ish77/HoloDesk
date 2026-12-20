@@ -6,6 +6,7 @@ import pytest
 
 from brain.llm import LLMResponse
 from helpers import make_engine
+from jobs.agent import JobAgent
 from remote.job_apply import JobApply
 
 FORM = """<form onsubmit="event.preventDefault(); document.body.innerHTML = window.broken ? 'Please solve the captcha' : 'Thank you for applying!'; window.sent = 1">
@@ -18,31 +19,32 @@ FORM = """<form onsubmit="event.preventDefault(); document.body.innerHTML = wind
 <button type=submit>Submit application</button></form>"""
 ELEVATE = """<button onclick="fetch('/prep')">Prepare application</button><button onclick="fetch('/mark').then(() => 0)">Mark applied</button>
 <button onclick="fetch('/api/7/resume.pdf')">Resume PDF</button>
-<script>const p = location.pathname; if (location.search) fetch('/api/jobs/search?role=Data+Engineer&x=1').then(() => fetch('/api/jobs/search' + location.search + '&x=1')); fetch(p === '/job' ? '/api/jobs/feed' : p.includes('profile') ? '/api/ats/profile' : '/api/jobs/7/workspace')</script>"""
-
-
-def pdf_of(text):
-    import fitz
-    with fitz.open() as doc:
-        doc.new_page().insert_text((50, 50), text)
-        return doc.tobytes()
+<script>const p = location.pathname; if (location.search) fetch('/api/jobs/search?role=Data+Engineer&x=1').then(() => fetch('/api/jobs/search' + location.search + '&x=1')); if (p.includes('profile')) fetch('/api/ats/answers', {headers: {Authorization: 'page-only'}}); fetch(p === '/job' ? '/api/jobs/feed' : p.includes('profile') ? '/api/ats/profile' : '/api/jobs/7/workspace')</script>"""
 
 
 @pytest.fixture
 def rig(chromium, tmp_path, monkeypatch):
     monkeypatch.setattr("remote.job_apply.OUT", tmp_path)
+    monkeypatch.setattr("jobs.kit.OUT", tmp_path)
+    for name in ("resume.pdf", "cover_letter.pdf"):
+        (tmp_path / name).write_bytes(b"%PDF-1.7")
+    monkeypatch.setattr("jobs.kit.build", lambda *a, **k: {"resume": str(tmp_path / "resume.pdf"), "letter": str(tmp_path / "cover_letter.pdf"),
+                                                           "letter_text": "Dear Acme team", "template": 3})
     context = chromium.new_context(accept_downloads=True)
     draft = {"rewritten_resume": "text", "status": "draft"}
 
     def elevate(route):
         path = route.request.url.split(".org")[-1]
-        if path.endswith("resume.pdf"):
-            return route.fulfill(content_type="application/pdf", body=draft.get("pdf", pdf_of("Asha Rai | Texas | BS Computer Science")))
+        if path.endswith("/ats/answers") and route.request.method == "POST":
+            draft["posted"] = json.loads(route.request.post_data)["answers"]
+            return route.fulfill(json={"saved": len(draft["posted"]), "ignored": 0})
+        if path.endswith("/ats/answers"):
+            return route.fulfill(json={"answers": draft.get("saved_answers", [])})
         if path == "/mark":
             draft["status"] = "submitted"
         data = ({"jobs": [{"id": 7, "title": "Data Analyst", "company": "Acme", "overall_score": 91, "autofill": "blocked"}, *([{"id": 8, "title": "Found", "company": "B", "autofill": "supported"}] if "role=data+analyst" in path else [])]} if "feed" in path or "search" in path
-                else {"profile": {"legal_first_name": "Sam", "email": "sam@x.com", "user_id": "u"}} if "/api/ats" in path
-                else {"job": {"apply_url": "https://acme.test/apply"}, "application": {k: v for k, v in draft.items() if k != "pdf"}} if "/api/" in path else None)
+                else {"profile": {"legal_first_name": "Sam", "email": "sam@x.com", "state": "Texas", "full_name": "Sam Lee", "relocate": "yes", "ethnicity": "Asian", "user_id": "u"}} if "/api/ats" in path
+                else {"job": {"apply_url": "https://acme.test/apply"}, "application": draft} if "/api/" in path else None)
         route.fulfill(json=data) if data else route.fulfill(content_type="text/html", body=ELEVATE)
     context.route("https://www.elevateuapp.org/**", elevate)
     context.route("https://acme.test/**", lambda r: r.fulfill(content_type="text/html", body=FORM))
@@ -55,11 +57,12 @@ def rig(chromium, tmp_path, monkeypatch):
     def chat(messages, **kw):
         asked.append(json.loads(messages[1]["content"]))
         ids = {f["label"]: f["id"] for f in asked[-1]["fields"]}
-        return LLMResponse(content="```json\n" + json.dumps({ids["Full name *"]: "Sam Lee", ids["Email *"]: "sam@x.com",
-                                                              ids["State"]: "Texas", ids["Ethnicity"]: "Asian", ids["Can you relocate?"]: "yes"}) + "\n```")
+        pick = {"Full name *": ("Sam Lee", "full_name"), "Email *": ("sam@x.com", "email"), "State": ("Texas", "state"),
+                "Ethnicity": ("Asian", "ethnicity"), "Can you relocate?": ("yes", "relocate"), "Visa status": ("F-1", "email")}
+        return LLMResponse(content="```json\n" + json.dumps({ids[k]: {"value": v, "from": f} for k, (v, f) in pick.items() if k in ids}) + "\n```")
     engine.backend.chat = chat
     sent, photos = [], []
-    flow = JobApply(engine, lambda c, t: sent.append(t), lambda c, path, caption="": photos.append(path), on_page=lambda job: job(page))
+    flow = JobAgent(engine, lambda c, t, buttons=(): sent.append(t + " ".join(b for _, b in buttons)), lambda c, path, caption="": photos.append(path), on_page=lambda job: job(page))
     yield flow, sent, photos, draft, asked
     context.close()
 
@@ -125,17 +128,39 @@ def test_a_search_lists_fillable_jobs_first(rig):
     assert sent[-1].index("Found at B") < sent[-1].index("Data Analyst at Acme") and "apply by hand" in sent[-1]
 
 
-def test_an_empty_resume_is_never_attached_and_a_lost_one_blocks_the_submit(rig):
-    # Live: a 0 byte resume.pdf went to the form, and the preview did not say so.
+def test_resume_and_letter_go_to_their_own_boxes_and_a_lost_resume_blocks_the_submit(rig):
     flow, sent, photos, draft, _ = rig
     number = preview(flow)
-    assert (next(photo for photo in photos) and "Resume file: resume.pdf" in sent[-1]) and "Asian" not in sent[-1]
-    assert flow._form.evaluate("document.getElementById('cover_letter').files.length") == 0
+    assert "Resume file: resume.pdf" in sent[-1] and "Asian" not in sent[-1]          # "Asian" is neither East nor South Asian
+    assert "F-1" not in sent[-1]                                                       # an email address is no visa fact
+    assert [flow._form.evaluate(f"document.getElementById('{box}').files[0].name") for box in ("cv", "cover_letter")] == ["resume.pdf", "cover_letter.pdf"]
     flow._form.evaluate("document.getElementById('cv').value = ''")
     flow.handle(1, f"/submit_{number}")                          # changed: shown again
     flow.handle(1, f"/submit_{flow.ready['number']}")
     assert "Still empty: Resume file" in sent[-1] and not flow._form.evaluate("window.sent")
-    for pdf, why in (("", "usable resume PDF"), (pdf_of("CANDIDATE NAME | PHONE | Intern, Company Name"), "made-up filler")):
-        draft["pdf"] = pdf
-        flow.handle(1, "/apply_1")
-        assert why in sent[-1] and not flow.ready
+
+
+def test_new_questions_come_in_one_message_and_the_answers_are_kept_in_both_places(rig):
+    flow, sent, photos, draft, asked = rig
+    hard = FORM.replace("<label>Visa status <input id=visa>", "<label>Visa status * <input id=visa required></label><label>Are you 18 or older? * <input id=old required>")
+    flow.jobs, context = [], None
+    flow._with_page(lambda page: page.context.route("https://acme.test/**", lambda r: r.fulfill(content_type="text/html", body=hard)) or {"success": True})
+    flow.handle(1, "/jobs")
+    flow.handle(1, "/apply_1")
+    assert "2 new questions" in sent[-1] and not flow.ready and not photos
+    flow.handle(1, "/answers 1 F-1 student\n2 yes")
+    assert flow.ready and "Visa status *: F-1 student" in sent[-1] and sent[-1].index("🔒") < sent[-1].index("•")
+    assert [a["value"] for a in draft["posted"]] == ["F-1 student", "yes"]             # ElevateU's own page sent them
+    flow.handle(1, f"/skip_{flow.ready['number']}")
+    flow.handle(1, "/apply_1")                                                        # next time: no question
+    assert flow.ready and "F-1 student" in sent[-1]
+
+
+def test_an_unclear_submit_is_never_pressed_again_until_you_say_so(rig):
+    flow, sent, *_ = rig
+    number = preview(flow)
+    flow.tasks.claim("submit:acme|data analyst")                 # the laptop died while it was pressing
+    flow.handle(1, f"/submit_{number}")
+    assert "could not tell" in sent[-1] and not flow._form.evaluate("window.sent")
+    flow.handle(1, "/reopen_1")
+    assert "/go_1" in sent[-1]

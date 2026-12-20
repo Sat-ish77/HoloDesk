@@ -10,6 +10,13 @@ if str(ROOT) not in sys.path:
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.fixture(autouse=True)
+def own_meter(monkeypatch):
+    """Tests never write to, or stop at, the real spending record."""
+    from brain import budget
+    monkeypatch.setattr(budget, "_meter", budget.Meter(":memory:"))
+
+
 @pytest.fixture(scope="session")
 def chromium():
     """A real headless browser for the page-map and loop tests. Skipped when

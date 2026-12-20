@@ -92,19 +92,37 @@ def main() -> int:
                        "Message it once to learn your ID, add it to .env, restart.")
 
     from brain.tools import desktop
+    from brain.tools.registry import ToolContext
+    from remote.code_bridge import repos
+    from jobs import desk
+    from jobs.store import Store
     from remote.telegram_bridge import TelegramBridge
     from service.alerts import Alerts
     from service.monitors import Monitors
+    from service.planner import Planner
     from service.tasks import Tasks
     from speech.stt import CloudSTT
 
-    bridge = TelegramBridge(engine, cfg.telegram_token, cfg.telegram_allowed_ids, stt=CloudSTT(), tasks=Tasks(DATA / "tasks.db"))
+    bridge = TelegramBridge(engine, cfg.telegram_token, cfg.telegram_allowed_ids, stt=CloudSTT(), tasks=Tasks(DATA / "tasks.db"),
+                            store=Store(DATA / "jobs.db"))
     alerts = Alerts(bridge.notify)
     bridge.health = alerts.health
     bridge.greeting = "🟢 HoloDesk is online. /help shows what I can do."
     desktop.start_apps()         # reads the Start menu once, so "open ChatGPT" needs no lookup
     bridge.start()
+    owner = min(cfg.telegram_allowed_ids, default=0)
+    planner = Planner(bridge.store, bridge.tasks, owner, repos=repos, open_app=lambda name: engine.registry.get("open_app").handler(
+        {"name": name}, ToolContext(source="planner")))
+    planner.extra.append(lambda: f"🌙 Last night:\n{said}" if (said := bridge.night.report()) else "")
+    alerts.brief = planner.brief
     alerts.start()
+    if owner:
+        planner.start()
+    try:
+        page = desk.serve(bridge.store, lambda command: bridge._said(owner, owner, command, f"desk:{time.time()}"))
+        desk.ADDRESS.write_text(page.address_text, encoding="utf-8")
+    except OSError as e:
+        logger.warning("the job cards page is not available: %s", e)
     if os.getenv("HOLODESK_BROWSER_AUTOMATION_ENABLED", "0") == "1":
         from browser import playwright_controller as pw      # after a reboot nothing else opens it
         threading.Thread(target=lambda: (pw.with_page(lambda page: {"success": True}), pw.browser_call(pw.release)),

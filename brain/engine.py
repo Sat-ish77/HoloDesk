@@ -26,6 +26,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from .budget import OverBudget
 from .config import BrainConfig, load_config
 from . import instant
 from .llm import LLMBackend, LLMError, LLMResponse, ToolCall, make_backend, resolve_models
@@ -111,6 +112,7 @@ class _Task:
     steps: int = 0
     checks: int = 0
     nudged: bool = False
+    hard: bool = False                           # something failed: the strong model stays on it
     held: object = None                          # the tool call waiting for a yes
     shots: list = field(default_factory=list)    # screen pictures to attach after this turn's tool results
     rest: list = field(default_factory=list)     # calls after it in the same model turn
@@ -325,7 +327,9 @@ class ReplyEngine:
             task.steps += 1
             try:
                 response = self.backend.chat(messages, tools=[t.schema() for t in task.offered.values()],
-                                             model=self.cfg.chat_model)
+                                             model=self._model(task))
+            except OverBudget as e:
+                return Reply(ok=False, language=lang, tool_calls=task.executed, photos=task.photos, text=str(e))
             except LLMError as e:
                 llm_failures += 1
                 # Providers reject malformed tool calls with a 400. One nudge
@@ -397,6 +401,13 @@ class ReplyEngine:
             f"I couldn't finish that. I tried {n} steps and {failed} failed.",
             f"मैले त्यो पूरा गर्न सकिनँ। {n} चरण प्रयास गरेँ, {failed} असफल भए।",
             f"Maile tyo pura garna sakina. {n} step try gare, {failed} asafal bhaye."))
+
+    def _model(self, task: _Task) -> str:
+        """The strong model plans and takes over when a step fails; the fast one carries out a plan that is working."""
+        hard = task.steps <= 1 or task.checks or task.nudged or task.hard or not task.executed
+        if task.executed and not task.executed[-1]["ok"]:
+            hard = task.hard = True
+        return self.cfg.chat_model if hard or not self.cfg.route else self.cfg.fast_model
 
     def _take_steering(self, task: _Task) -> Reply | None:
         """Between steps: obey what the user said meanwhile. Returns the reply
@@ -619,7 +630,7 @@ class ReplyEngine:
                                              f"TOOL RESULTS:\n{results}\n\nSCREEN NOW:\n{screen[:5000]}"}],
                 model=self.cfg.fast_model, max_tokens=300, temperature=0.0).content
             verdict = json.loads(out[out.index("{"): out.rindex("}") + 1])
-        except (LLMError, ValueError):
+        except (LLMError, OverBudget, ValueError):
             return None, "", ""
         if not verdict.get("claims_done"):
             return None, "", ""              # an honest "I couldn't" or a question needs no proof
@@ -765,7 +776,7 @@ class ReplyEngine:
                 [{"role": "system", "content": _FACT_PROMPT},
                  {"role": "user", "content": f"User: {user_text}\nAssistant: {reply_text}"}],
                 model=self.cfg.fast_model, max_tokens=300, temperature=0.0)
-        except LLMError:
+        except (LLMError, OverBudget):
             return 0
         saved = 0
         for item in _parse_facts(response.content):
@@ -787,7 +798,7 @@ class ReplyEngine:
                 [{"role": "system", "content": _DIARY_PROMPT},
                  {"role": "user", "content": transcript}],
                 model=self.cfg.fast_model, max_tokens=300, temperature=0.0)
-        except LLMError:
+        except (LLMError, OverBudget):
             return False
         if not response.content.strip():
             return False
