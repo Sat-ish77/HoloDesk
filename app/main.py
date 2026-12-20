@@ -92,6 +92,8 @@ except Exception:
     _RAPIDFUZZ_AVAILABLE = False
 from core.camera_thread import CameraThread
 from core.vision_thread import VisionThread
+from speech.wake import is_wake
+from vision.hand_control import HandControl
 
 # ===== SCREEN VISION (Step 7) =====
 try:
@@ -309,6 +311,7 @@ is_ai_speaking = False      # Track if AI is currently talking
 stop_speaking_flag = False  # Signal to stop speech
 frame_count = 0             # Frame counter for throttling operations
 is_v_gesture_active = False # Track V-gesture state (for UI display)
+hand_control = HandControl() if os.getenv("HOLODESK_HAND_MOUSE", "0") == "1" else None   # M turns it on and off
 
 # ===== SCREEN VISION STATE (Step 7) =====
 is_analyzing_screen = False   # True while GPT-4o Vision call is in flight
@@ -731,7 +734,7 @@ class VoiceAssistantThread(threading.Thread):
                 with open(temp_path, "wb") as f:
                     f.write(audio.get_wav_data(convert_rate=16000, convert_width=2))
                 text = self.transcribe_audio(temp_path)
-                return "hey desk" in text
+                return is_wake(text)
             finally:
                 if os.path.exists(temp_path):
                     os.unlink(temp_path)
@@ -1142,6 +1145,9 @@ while running :
         if event.type == pygame.KEYDOWN: 
             if event.key == pygame.K_SPACE:
                 voice_thread.request_wake()
+            elif event.key == pygame.K_m:           # hand mouse on / off
+                hand_control = None if hand_control else HandControl()
+                print(f"[GESTURE] hand mouse {'on' if hand_control else 'off'}")
     
     # ===== MORNING BRIEFING — speak once on the first frame =====
     if frame_count == 1:
@@ -1206,6 +1212,18 @@ while running :
                 voice_reply_queue.put_nowait({"text": voice_event.get("text", "Timer done."), "prompt": False})
             except queue.Full:
                 pass
+
+    if hand_control:
+        for what in hand_control.update(latest_landmarks, time.time()):
+            if what[0] == "move":
+                width, height = pyautogui.size()
+                pyautogui.moveTo(1 + what[1] * (width - 3), 1 + what[2] * (height - 3), _pause=False)
+            elif what[0] == "click":
+                pyautogui.click(_pause=False)
+            elif what[0] == "tab":
+                pyautogui.hotkey("ctrl", "tab") if what[1] == "next" else pyautogui.hotkey("ctrl", "shift", "tab")
+            else:
+                pyautogui.press("volume" + what[1], _pause=False)
 
     # ===== CURSOR + PINCH + THUMBS (from latest_landmarks) =====
     # These stay in the main loop — they depend on cursor screen coords,

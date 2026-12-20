@@ -33,7 +33,7 @@ Stop-ScheduledTask 'HoloDesk Daemon'
 
 ## Voice (desktop app)
 
-1. Press **Space**, show a **peace sign**, or say **"hey desk"**.
+1. Press **Space**, show a **peace sign**, or say **"hey holo"** or **"hey desk"**.
 2. Say what you want, in English or Nepali.
 3. It keeps listening after each answer, so you don't need to wake it again.
 
@@ -51,7 +51,14 @@ Stop-ScheduledTask 'HoloDesk Daemon'
 | Point | Moves a dot inside the HoloDesk window, **not** your mouse |
 | Pinch | Drags the card in the HoloDesk window, **not** other apps |
 
-There is no click, swipe or volume gesture yet.
+**Hand mouse.** Press **M** in the HoloDesk window to turn it on or off. It starts off.
+
+| Gesture | What it does |
+|---|---|
+| Point | Moves the real mouse |
+| Pinch while pointing | Clicks once |
+| Three fingers up, move sideways | Next / previous tab |
+| Three fingers up, move up or down | Volume up / down |
 
 ## Things to say or type
 
@@ -76,11 +83,52 @@ Send text or a voice note to your bot. Only your account is obeyed.
 | `/stop` | Refuse every action until `/resume` |
 | `/resume` | Work again |
 | `/log` | The last actions it ran |
+| `/hunt` | Finds jobs now: filters, ranks, makes the resume and letter, sends up to 3 cards |
+| `/cards` | Opens the job cards on the laptop |
+| `/report` | Today's jobs, follow-ups and AI cost |
 | `/jobs` or `/jobs data analyst` | Ranked jobs from ElevateU |
 | `/apply_1` | Fills that job's form and shows you a picture |
 | `/submit_N` / `/skip_N` | Send that exact form, or drop it |
+| `/followups` | Who to write to again, 7 days after applying |
 | `/claude`, `/codex` | Run a coding task in one of your repos |
+| `/night` | What it will code tonight, and what it did last night |
+| `/night add repo: task \| test: command` | Adds a small coding task for tonight |
+| `/tasks`, `/cancel_N`, `/retry_N` | The task queue |
 | `/help` | The full list |
+
+## Job cards
+
+Each card shows the job, pay, sponsorship evidence, your resume and letter, people to write to and the link. Tap one:
+
+- **Apply** fills the form and shows you a picture. It is sent only when you then tap **Submit**.
+- **Skip** drops the job for good.
+- **Edit** changes the resume layout (1, 2 or 3) or the letter.
+
+If a form asks something new, you get all the questions in one message. Reply "1 yes 2 no". It remembers your answers.
+
+Messages to recruiters are drafts. You send them yourself, then tap `/sent_N`.
+
+## What it does by itself
+
+| When | What |
+|---|---|
+| 1 to 5 am | Coding tasks from `data/backlog.md`, at most 3, on separate branches. It never pushes |
+| From 6 am | One job hunt |
+| 8 am | Morning brief |
+| From 7 pm | Daily report |
+| While you are away | Opens up to 2 programs you usually use at that hour, after it has seen the habit on 3 days |
+
+It learns program names and hours only, and keeps them on this laptop. To turn parts off, put `HOLODESK_PLANNER_OFF=hunt,night,report,open` in `.env`.
+
+## AI cost limits
+
+| Limit | Now | Change it in `.env` |
+|---|---|---|
+| Per day | $3.00 | `HOLODESK_DAILY_USD` |
+| Per task | $0.75 | `HOLODESK_TASK_USD` |
+| Calls per task | 60 | `HOLODESK_TASK_CALLS` |
+
+At a limit it stops and tells you. Simple commands keep working.
 
 ## When it asks first
 
@@ -98,11 +146,17 @@ Send text or a voice note to your bot. Only your account is obeyed.
 | Reminders, Gmail and Calendar alerts | Tested |
 | Coming back after a crash | Tested, about 15 seconds |
 | Voice notes | Tested with a computer-made voice, not yours |
+| Job filters | Tested on 598 real job posts |
+| Resume and letter | Tested with the real AI, about 2 cents each job |
+| Finding people on LinkedIn | Tested, reading only |
+| Night coding | Tested with one small real task |
 
 ## What does not work, or is not proven
 
-- **Resumes from ElevateU can be made up.** One said "CANDIDATE NAME" and listed jobs that never happened. HoloDesk now refuses a resume like that.
-- **"hey holo" does nothing.** The app only knows "hey desk".
+- **A whole `/hunt` on the real ElevateU:** not tested. It is signed out in HoloDesk's Chrome. Sign in there once.
+- **Resume layout 1 (your MTX resume):** missing. Save it as `data\resume\master.pdf`. Layouts 2 and 3 work.
+- **Resumes from ElevateU can be made up,** so HoloDesk makes its own from your real one.
+- **The hand mouse:** tested with made-up hand positions only, not a camera.
 - **Voice and gestures in a real room:** not tested since the last changes.
 - **Coming back after a full reboot:** not tested. Windows must sign in by itself, or you sign in first.
 - **Phone calls (Twilio):** not set up.
