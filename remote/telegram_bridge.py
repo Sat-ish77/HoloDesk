@@ -54,6 +54,7 @@ HELP = (
     "/resume      turn actions back on\n"
     "/call        I ring your phone and brief you\n"
     "/hunt        find jobs and get the papers ready\n"
+    "/muse        let Muse judge the last hunt\n"
     "/cards       open the job cards on the laptop\n"
     "/report      jobs today, and what is due\n"
     "/cost        what the AI cost today, per task\n"

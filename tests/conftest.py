@@ -17,6 +17,15 @@ def own_meter(monkeypatch):
     monkeypatch.setattr(budget, "_meter", budget.Meter(":memory:"))
 
 
+@pytest.fixture(autouse=True)
+def own_bridge(tmp_path, monkeypatch):
+    """Tests never touch the real bridge folder, Downloads or clipboard."""
+    from jobs import bridge
+    monkeypatch.setattr(bridge, "DIR", tmp_path / "bridge")
+    monkeypatch.setattr(bridge, "DOWNLOADS", tmp_path / "downloads")
+    monkeypatch.setattr(bridge, "_clipboard", lambda: "")
+
+
 @pytest.fixture(scope="session")
 def chromium():
     """A real headless browser for the page-map and loop tests. Skipped when

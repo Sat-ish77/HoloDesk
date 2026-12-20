@@ -7,7 +7,7 @@ The job agent: finds jobs, gets the papers ready, and shows one card per job.
     /sent_12       you wrote to someone there                  /followups what is due
     1 yes 2 no     answers to the questions it asked
 
-Muse judges and writes (muse.py), this file does the work on the laptop. It never
+Muse judges (bridge.py) and writes (muse.py), this file does the work on the laptop. It never
 submits or writes to anyone by itself: the submit tap is in remote/job_apply.py,
 and messages to people are in outreach.py, each behind your yes.
 """
@@ -22,8 +22,9 @@ from urllib.parse import quote_plus
 
 from remote.job_apply import ApplyError, JobApply, applied, load
 
-from . import kit, muse
+from . import kit
 from .answers import read_reply
+from .bridge import Bridge
 from .desk import ADDRESS, pay
 from .outreach import Outreach
 from .pipeline import TARGETS, hard_no, score
@@ -31,7 +32,7 @@ from .store import FOLLOW_UP_DAYS, job_key
 
 logger = logging.getLogger(__name__)
 
-CARDS, READS, SEARCHES = 3, 10, 2       # a day's work for you, and little enough traffic for ElevateU
+READS, SEARCHES = 10, 2       # little enough traffic for ElevateU
 _KEEP = ("id", "title", "company", "location", "job_type", "is_remote", "h1b_approvals_count", "h1b_sponsor_history", "explicitly_sponsors",
          "no_sponsorship_detected", "overall_score", "autofill", "apply_url", "url", "salary", "salary_min", "salary_range")
 _GONE = re.compile(r"no longer (available|accepting|open|active)|position (has been|is) (filled|closed)|job (is )?not found|page not found|"
@@ -53,9 +54,9 @@ def is_live(url: str) -> bool:
         re.sub(r"<script.*?</script>", " ", r.text[:200_000], flags=re.S))
 
 
-class JobAgent(Outreach, JobApply):
+class JobAgent(Bridge, Outreach, JobApply):
     live = staticmethod(is_live)
-    WORDS = JobApply.WORDS | Outreach.WORDS | {"hunt", "go", "drop", "edit", "answers", "cards", "sent", "followups", "followed", "report"}
+    WORDS = JobApply.WORDS | Outreach.WORDS | Bridge.WORDS | {"hunt", "go", "drop", "edit", "answers", "cards", "sent", "followups", "followed", "report"}
 
     def _step(self, name: str, fn):
         return self.run.step(name, fn) if self.run else fn()
@@ -88,7 +89,7 @@ class JobAgent(Outreach, JobApply):
             else:
                 fresh[job_key(job)] = job
         good = []
-        for job in sorted(fresh.values(), key=lambda j: -(score(j, self._taste(j))["total"] + float(j.get("overall_score") or 0) / 4))[:READS]:
+        for job in sorted(fresh.values(), key=lambda j: (j.get("autofill") == "blocked", -(score(j, self._taste(j))["total"] + float(j.get("overall_score") or 0) / 4)))[:READS]:
             full = self._step(f"reading {job['id']}", lambda job=job: self._read(job))
             why = "already applied" if full["applied"] else hard_no(full) or ("" if full.get("apply_url") else "no application link")
             if not why and not self._step(f"checking {job['id']} is open", lambda full=full: self.live(full["apply_url"])):
@@ -98,28 +99,11 @@ class JobAgent(Outreach, JobApply):
                 self.store.save({**full, "why": why}, "applied" if full["applied"] else "filtered")
             else:
                 good.append({**full, "score": score(full, self._taste(full))})
-        # The brain sees only what passed the rules: it can drop a job or move it, never bring one back.
-        said = self._step("Muse reads them", lambda: muse.pick_jobs(self.mind, kit.master(), good))
-        for job in list(good):
-            if not (v := said.get(str(job["id"]))):
-                continue
-            job["why"], job["score"]["total"] = v["why"], round((job["score"]["total"] + v["fit"]) / 2)
-            if not v["keep"]:
-                good.remove(job)
-                out["not a fit, says Muse"] += 1
-                self.store.save(job, "filtered")
-        good.sort(key=lambda j: -j["score"]["total"])
-        picked = good[:CARDS]
-        for job in picked:
-            job["kit"] = self._step(f"papers for {job['id']}", lambda job=job: kit.build(self.mind, job))
-            job["n"] = self.store.save(job, "carded")
-            # A step of its own: after a restart the same card is not sent again.
-            self._step(f"card for {job['id']}", lambda job=job: self.card(chat_id, job))
-        return (f"Looked at {len(rows)} jobs. {len(picked)} card{'s' * (len(picked) != 1)} for you."
-                + (f" {len(good) - CARDS} more passed and wait for the next hunt." if len(good) > CARDS else "")
+        if good:
+            self._to_muse(chat_id, good)        # it sees only what passed the rules, and can only take jobs away
+        return (f"Looked at {len(rows)} jobs. {len(good)} go to Muse; only the ones it approves become cards."
                 + ("\nLeft out: " + ", ".join(f"{n} {why}" for why, n in out.most_common(8)) if out else "")
-                + (f"\nNot read yet: {len(fresh) - READS}." if len(fresh) > READS else "")
-                + ("\nRanked by rules only: Muse was out of reach or out of money." if good and not said else ""))
+                + (f"\nNot read yet: {len(fresh) - READS}." if len(fresh) > READS else ""))
 
     def _read(self, job: dict) -> dict:
         work = self._in_tab(lambda p: load(p, f"/job/{job['id']}", "/workspace"))
@@ -135,7 +119,7 @@ class JobAgent(Outreach, JobApply):
             f"💼 {job['title']}\n{job['company']} · {job.get('location') or 'location not given'}\n\n"
             f"Match {s['total']}/100 ({', '.join(s['stack'][:6]) or 'no stack match'})\nPay: {pay(job)}\nSponsorship: {s['evidence']}\n"
             + (f"Why: {job['why']}\n" if job.get("why") else "") + f"Resume: layout {job['kit']['template']}\n"
-            + ("Apply by hand: this site can't be filled for you.\n" if job.get("autofill") == "blocked" else "") + f"\n{job['apply_url']}"),
+            + (f"Muse on sponsorship: {job['sponsors']}\n" if job.get("sponsors") else "") + ("Apply by hand: this site can't be filled for you.\n" if job.get("autofill") == "blocked" else "") + f"\n{job['apply_url']}"),
             buttons=[("Apply", f"/go_{n}"), ("Skip", f"/drop_{n}"), ("Edit", f"/edit_{n}"), ("I applied myself", f"/applied_{n}")])
 
     def _card_job(self, number: str) -> dict:

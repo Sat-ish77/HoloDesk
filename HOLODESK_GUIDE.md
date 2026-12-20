@@ -83,7 +83,8 @@ Send text or a voice note to your bot. Only your account is obeyed.
 | `/stop` | Refuse every action until `/resume` |
 | `/resume` | Work again |
 | `/log` | The last actions it ran |
-| `/hunt` | Finds jobs now: filters, ranks, makes the resume and letter, sends up to 3 cards |
+| `/hunt` | Finds jobs now, filters them and puts them in front of Muse |
+| `/muse ask`, `/muse read` | Sends the jobs to Muse, or reads its answer. Up to 3 good ones become cards |
 | `/cards` | Opens the job cards on the laptop |
 | `/report` | Today's jobs, people written to, follow-ups and AI cost |
 | `/cost` | What the AI cost today and this month, per task |
@@ -98,6 +99,18 @@ Send text or a voice note to your bot. Only your account is obeyed.
 | `/tasks`, `/cancel_N`, `/retry_N` | The task queue |
 | `/help` | The full list |
 
+## How Muse decides
+
+1. A hunt saves its jobs in `data/bridge/inbox.json`, opens Muse (meta.ai) in HoloDesk's Chrome and pastes them. Nothing is sent yet.
+2. You get a message. **Ask Muse** sends the text and waits for the answer. This is free and does not touch the AI limits.
+3. The decision is saved in `data/bridge/outbox.json`. Only jobs Muse calls applicable, on the employer's own form, become cards.
+4. The rest are skipped: aggregators like Adzuna, forms it can't fill, no sponsorship, poor fit. You see each reason, and `data/bridge/log.jsonl` keeps it.
+
+- If Muse asks you to log in, do that once on the laptop, then `/muse`.
+- You can also copy Muse's answer and tap **Read its answer**, or save it in Downloads with `outbox` in its name. A saved file is read within a minute.
+- **Use the API** asks the paid Muse instead, about 1 cent, inside the same limits.
+- Muse gets job texts, sponsorship records, your headline, graduation date and skills. It gets no name, contact, login, key or Telegram token.
+
 ## Job cards
 
 Each card shows the job, pay, sponsorship evidence, your resume and letter, people to write to and the link. Tap one:
@@ -110,7 +123,7 @@ If a form asks something new, you get all the questions in one message. Reply "1
 
 Applied on the company's site yourself? Tap **I applied myself** so it moves on to the people.
 
-**Muse** (Meta's AI) ranks the jobs, writes the letters, fills open form answers and judges people. Your resume facts, form facts and the job text go to Meta for that. Fixed rules check everything it returns. Without money or a connection, plain versions are used.
+**Muse** (Meta's AI), through its paid API, also writes the letters, fills open form answers and judges people. Your resume facts, form facts and the job text go to Meta for that. Fixed rules check everything it returns. Without money or a connection, plain versions are used.
 
 ## Writing to recruiters
 
@@ -175,7 +188,8 @@ These are written in the code. `.env` can lower them, never raise them.
 | Coming back after a crash | Tested, about 15 seconds |
 | Voice notes | Tested with a computer-made voice, not yours |
 | Job filters | Tested on 598 real job posts |
-| A whole `/hunt` on the real ElevateU | Tested: 54 jobs read, 3 cards, about 3 minutes and 8 cents |
+| A whole `/hunt` on the real ElevateU | Tested before Muse was added to it: 54 jobs read, about 3 minutes |
+| Pasting 10 jobs into Muse's real page | Tested, not sent |
 | Filling a real form (Palantir) up to the preview | Tested, not submitted |
 | Resume and letter | Tested with the real AI, about 2 cents each job |
 | Finding people on LinkedIn, with proof of a shared school | Tested, reading only |
@@ -186,7 +200,7 @@ These are written in the code. `.env` can lower them, never raise them.
 
 - **Pressing Submit on a real company's form:** never tested, on purpose. Check the first one closely.
 - **Sending a real LinkedIn note or recruiter email:** tested on pretend pages only. Check your first one on LinkedIn.
-- **Muse's answers:** tested with a stand-in, not yet with the real one.
+- **Muse's answers,** in Chrome and through the API: tested with a stand-in, not yet with the real one.
 - **Mouse control by picture:** now uses a much cheaper model, not tried live yet.
 - **Resume layout 1 (your MTX resume):** missing. Save it as `data\resume\master.pdf`. Layouts 2 and 3 work.
 - **Resumes from ElevateU can be made up,** so HoloDesk makes its own from your real one.

@@ -18,6 +18,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from brain.budget import meter
+from jobs import bridge
 
 from .tasks import BACKGROUND
 
@@ -76,6 +77,8 @@ class Planner(threading.Thread):
     def tick(self, now: datetime) -> None:
         for text in meter().news():         # the overlay's spending too: both write to one file
             self.notify(text)
+        if hunt := bridge.arrived(self.store):      # a decision file was saved: no tap needed to read it
+            self.tasks.add("command", "/muse read", {"text": "/muse read"}, self.chat_id, key=f"muse:{hunt}")
         for name, start, end, command in self.DAY:
             if start <= now.hour < end and name not in self.off:
                 # The key makes it once a day, also across restarts.
