@@ -241,4 +241,4 @@ def test_the_bot_token_never_reaches_the_log():
         import sys
         record = logging.LogRecord("x", logging.WARNING, "", 0, "polling error: %s", (e,), sys.exc_info())
     said = NoToken("%(message)s").format(record)
-    assert "secret_part" not in said and said.count("bot<hidden>") == 2
+    assert "secret_part" not in said and "polling error: GET /bot<hidden>/getUpdates" in said
