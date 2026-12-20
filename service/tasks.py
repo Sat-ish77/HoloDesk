@@ -246,6 +246,7 @@ class Tasks:
         self.update(task["id"], state="running")
         name = f"#{task['id']} {task['title']}"
         meter().task = bill = f"{task['id']}:{task['created']:.0f}"
+        meter().title = task["title"]
         try:
             final = self.kinds[task["kind"]](Run(self, task))
             self.update(task["id"], state="done", step="", note=str(final or "")[:500])
@@ -265,7 +266,7 @@ class Tasks:
             self.say(task["chat_id"], f"❗ {name} is blocked: {why}\n/retry_{task['id']}   /cancel_{task['id']}")
         finally:
             self.running = None
-            meter().task = ""
+            meter().task = meter().title = ""
 
     def beat(self, now: float) -> None:
         task = self.running

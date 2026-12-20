@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .budget import OverBudget
+from .budget import OverBudget, meter
 from .config import BrainConfig, load_config
 from . import instant
 from .llm import LLMBackend, LLMError, LLMResponse, ToolCall, make_backend, resolve_models
@@ -112,7 +112,8 @@ class _Task:
     steps: int = 0
     checks: int = 0
     nudged: bool = False
-    hard: bool = False                           # something failed: the strong model stays on it
+    strong: int = 0                              # turns the strong model got
+    bill: str = ""                               # who pays; kept across a pause, so a yes does not start a new limit
     held: object = None                          # the tool call waiting for a yes
     shots: list = field(default_factory=list)    # screen pictures to attach after this turn's tool results
     rest: list = field(default_factory=list)     # calls after it in the same model turn
@@ -129,7 +130,8 @@ _ONE_YES = ("NOT RUN: the user is asked at most once per task, and that OK did n
 _SMALL_CLICK = re.compile(r"\s*(like|unlike|follow|unfollow|subscribe|save|comment|reply|post)\b", re.I)
 # These leave nothing on the screen to check; their own result is the proof.
 _OFF_SCREEN = {"remind_me", "reminders", "remember", "forget_memory", "notify_phone", "call_me"}
-_VIEW_MARK = "\n\nVIEW NOW (use only refs from this view):\n"
+_WANTS_PICTURE = re.compile(r"\b(screen|see|look|picture|image|photo|error|showing)\b|स्क्रिन|तस्बिर|\bherna?\b|\bhera\b", re.I)
+_VIEW_MARK ="\n\nVIEW NOW (use only refs from this view):\n"
 _STOP_WORDS = re.compile(r"^(please\s+)?(stop|halt|abort|enough|cancel)( it| that| now| please)*$|\bstop\s*$|रोक|बन्द गर|\bruk\b|\broka\b",
                          re.IGNORECASE)
 
@@ -317,6 +319,11 @@ class ReplyEngine:
                            send_photo=self.send_photo, engine=self, offered=task.offered)
 
     def _run(self, task: _Task) -> Reply:
+        task.bill = task.bill or meter().task or f"ask:{time.time():.3f}"
+        with meter().billing(task.bill, task.request):
+            return self._loop(task)
+
+    def _loop(self, task: _Task) -> Reply:
         lang, messages = task.lang, task.messages
         ctx = self._ctx(task)
         llm_failures = 0
@@ -403,11 +410,13 @@ class ReplyEngine:
             f"Maile tyo pura garna sakina. {n} step try gare, {failed} asafal bhaye."))
 
     def _model(self, task: _Task) -> str:
-        """The strong model plans and takes over when a step fails; the fast one carries out a plan that is working."""
-        hard = task.steps <= 1 or task.checks or task.nudged or task.hard or not task.executed
-        if task.executed and not task.executed[-1]["ok"]:
-            hard = task.hard = True
-        return self.cfg.chat_model if hard or not self.cfg.route else self.cfg.fast_model
+        """The small model does the work. The strong one gets two turns at most, to
+        plan again when two steps or the final check failed, and only if it fits the money."""
+        stuck = task.checks or sum(not c["ok"] for c in task.executed) >= 2
+        if stuck and task.strong < 2 and meter().fits(self.cfg.chat_model, task.messages, [t.schema() for t in task.offered.values()]):
+            task.strong += 1
+            return self.cfg.chat_model
+        return self.cfg.fast_model if self.cfg.route else self.cfg.chat_model
 
     def _take_steering(self, task: _Task) -> Reply | None:
         """Between steps: obey what the user said meanwhile. Returns the reply
@@ -460,6 +469,12 @@ class ReplyEngine:
                           f"{sorted(task.offered)}. Use find_tool to look for others."}), None
         if call.parse_error:
             return _json({"ok": False, "error": call.parse_error}), None
+
+        picture = call.name in ("look_at_screen", "computer_task") or call.name == "look" and call.arguments.get("where") == "screen"
+        if picture and not approved and not _WANTS_PICTURE.search(task.request) and not any(
+                not c["ok"] or c["name"].startswith(("look", "browser")) for c in task.executed):
+            return _json({"ok": False, "error": "a picture of the screen costs money: first use look (the window's controls) or the browser "
+                          "tools, and ask for a picture only when those do not show what you need"}), None
 
         signature = _signature(call)
         if signature in task.seen and not approved:

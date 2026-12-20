@@ -550,14 +550,10 @@ class TaskAgent:
         try:
             # Reuse OpenAIClient's underlying OpenAI SDK for text as well.
             client = self.openai._get_client()
-            resp = client.chat.completions.create(
-                model="gpt-4o-mini",
-                max_tokens=350,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": full_prompt},
-                ],
-            )
+            from brain.budget import meter
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": full_prompt}]
+            resp = meter().pay("gpt-4o-mini", messages, 350, lambda: client.chat.completions.create(
+                model="gpt-4o-mini", max_tokens=350, messages=messages))
             text = resp.choices[0].message.content.strip()
         except Exception as e:
             return {"success": False, "response": f"I couldn't reach ChatGPT right now: {e}"}

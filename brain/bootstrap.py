@@ -62,6 +62,8 @@ def build_engine(task_agent=None, screen_agent=None,
         screen_agent_provider=(lambda: screen_agent) if screen_agent is not None else _lazy(_make_screen_agent),
     )
     engine = ReplyEngine(registry=registry, cfg=cfg)
+    from jobs import muse
+    engine.mind = muse.mind()
 
     # Send-only phone link, so "text me when it's done" works from the overlay
     # too. Receiving messages is the daemon's job (one poller per bot).

@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
-from .budget import meter
+from .budget import meter, most_tokens
 
 
 class LLMError(RuntimeError):
@@ -122,11 +123,15 @@ class OpenAICompatibleBackend(LLMBackend):
         if str(payload["model"]).startswith(("gpt-5", "o1", "o3", "o4")):
             payload["max_completion_tokens"] = payload.pop("max_tokens")
             payload.pop("temperature")
+        elif str(payload["model"]).startswith("muse"):
+            # Its thinking counts as output, and "high" is its default.
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+            payload["reasoning_effort"] = "low"
         # Only plain questions: a step of a running task must look again.
         same = None if tools else hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         if same in self._answers:
             return self._answers[same]
-        meter().check()
+        paid = "groq.com" not in self.base_url          # the free tier
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -136,15 +141,22 @@ class OpenAICompatibleBackend(LLMBackend):
 
         last_error = ""
         for attempt in range(self.attempts):
+            booking = meter().reserve(str(payload["model"]), most_tokens(messages, tools), max_tokens) if paid else None
             try:
                 resp = self._http().post(
                     f"{self.base_url}/chat/completions",
                     headers=headers, json=payload, timeout=self.timeout_sec,
                 )
             except Exception as e:  # network errors
+                # Never reached: nothing to pay. Sent but unanswered may be charged, so it stays booked.
+                if paid and re.search(r"NewConnection|NameResolution|ConnectTimeout|getaddrinfo", repr(e)):
+                    meter().release(booking)
                 last_error = f"network error: {e}"
                 time.sleep(1.0 * (attempt + 1))
                 continue
+
+            if paid and resp.status_code >= 400:
+                meter().release(booking)
 
             if resp.status_code == 429 or resp.status_code >= 500:
                 last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
@@ -162,8 +174,8 @@ class OpenAICompatibleBackend(LLMBackend):
                 message = data["choices"][0]["message"]
             except Exception as e:
                 raise LLMError(f"malformed response: {e}")
-            if "groq.com" not in self.base_url:         # the free tier
-                meter().add(str(payload["model"]), data.get("usage") or {})
+            if paid:
+                meter().settle(booking, data.get("usage"))
             answer = LLMResponse(
                 content=(message.get("content") or "").strip(),
                 tool_calls=_parse_tool_calls(message.get("tool_calls")),

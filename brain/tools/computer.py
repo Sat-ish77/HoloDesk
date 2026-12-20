@@ -4,7 +4,7 @@ and keyboard, for anything the page map and the Windows UI tree can't reach
 
 Loop: the model asks for a screenshot, decides, acts (click / type / key /
 scroll ...), asks for another screenshot to check, and so on. Uses the
-computer toolset (computer_toolset_20260801) on Claude Opus 5.5.
+computer toolset (computer_toolset_20260801) on Claude Haiku 5.5.
 """
 from __future__ import annotations
 
@@ -13,10 +13,12 @@ import io
 import os
 import time
 
+from ..budget import meter
 from ..policy import Risk
 from .registry import Tool, ToolContext, ToolError
 
-MODEL = os.getenv("HOLODESK_COMPUTER_MODEL", "claude-opus-5-5")
+MODEL = os.getenv("HOLODESK_COMPUTER_MODEL", "claude-haiku-5-5")    # one Opus turn would use up most of a task's 10 cents
+MAX_OUT = 4000
 MAX_TURNS = 30
 LONG_EDGE = 1366      # screenshot size sent to the model; smaller = faster, cheaper
 
@@ -158,7 +160,7 @@ def computer_task(args: dict, ctx: ToolContext, client=None, pyautogui=None) -> 
         import anthropic
         if not os.getenv("ANTHROPIC_API_KEY"):
             raise ToolError("eye + mouse control needs ANTHROPIC_API_KEY in .env")
-        client = anthropic.Anthropic()
+        client = anthropic.Anthropic(max_retries=0)
     if pyautogui is None:
         import pyautogui
         pyautogui.FAILSAFE = True     # slam the mouse into a corner to abort
@@ -171,14 +173,14 @@ def computer_task(args: dict, ctx: ToolContext, client=None, pyautogui=None) -> 
         engine = getattr(ctx, "engine", None)
         if engine is not None and (engine.policy.halted or engine.stop_requested()):
             return {"ok": False, "error": "Stopped by the user.", "actions": actions}
-        response = client.beta.messages.create(
-            model=MODEL, max_tokens=16000, system=_SYSTEM,
+        # No server-side fallback: it could answer with a dearer model than the one booked.
+        response = meter().pay(MODEL, [_SYSTEM, messages], MAX_OUT, lambda: client.beta.messages.create(
+            model=MODEL, max_tokens=MAX_OUT, system=_SYSTEM,
             tools=[{"type": "computer_toolset_20260801"}],
             messages=messages,
-            betas=["server-side-fallback-2026-07-01"],
-            # anthropic 0.85 predates these parameters; extra_body sends them as-is.
-            extra_body={"output_config": {"effort": "medium"}, "fallbacks": "default"},
-        )
+            # anthropic 0.85 predates this parameter; extra_body sends it as-is.
+            extra_body={"output_config": {"effort": "medium"}},
+        ))
         if response.stop_reason == "refusal":
             return {"ok": False, "error": "The vision model declined this task.", "actions": actions}
         content = [b.model_dump(exclude_none=True) for b in response.content]

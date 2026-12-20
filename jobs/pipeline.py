@@ -24,7 +24,7 @@ STACK = {
     "JavaScript": (3, r"javascript|typescript|next\.?js|react"), "ETL": (3, r"\betl\b|data pipeline|databricks|spark"),
     "customer work": (5, r"forward.deployed|customer.facing|solutions? engineer|work (directly|closely) with (customers|clients)"),
 }
-_OTHER_LANGUAGE = re.compile(r"\b(java|golang|go|c#|\.net|ruby|rails|scala|kotlin|swift|php|rust|elixir|cobol|salesforce|abap)\b(?!script)", re.I)
+OTHER_LANGUAGE = re.compile(r"\b(java|golang|go|c#|\.net|ruby|rails|scala|kotlin|swift|php|rust|elixir|cobol|salesforce|abap)\b(?!script)", re.I)
 
 
 def _when(m, last: bool) -> date:
@@ -81,7 +81,7 @@ def hard_no(job: dict) -> str:
                               r"distributed training|\brlhf\b|model training", both, re.I))
     if has(r"research scientist|machine learning|\bml\b|deep learning", title) and training or training >= 3:
         return "trains models"
-    if other := _OTHER_LANGUAGE.search(title):
+    if other := OTHER_LANGUAGE.search(title):
         return f"{other[1]} role"
     counts = {w: len(re.findall(rf"\b{w}\b(?!script)", text, re.I)) for w in ("java", "golang", r"c\+\+", "ruby", "scala", "kotlin")}
     top = max(counts, key=counts.get)

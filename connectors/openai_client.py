@@ -43,7 +43,7 @@ class OpenAIClient:
                 "  OPENAI_API_KEY=sk-..."
             )
 
-        self._client = OpenAI(api_key=api_key)
+        self._client = OpenAI(api_key=api_key, max_retries=0)       # a hidden retry would be paid and not counted
         return self._client
 
     def vision_query(self, image_b64: str, question: str,
@@ -71,27 +71,26 @@ class OpenAIClient:
             )
 
         try:
+            from brain.budget import meter
             client = self._get_client()
-            response = client.chat.completions.create(
-                model=self.VISION_MODEL,
-                max_tokens=self.MAX_TOKENS,
-                messages=[
-                    {"role": "system", "content": system},
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": f"data:image/png;base64,{image_b64}",
-                                    "detail": "low",  # "low" = cheaper, still readable at 1280px
-                                },
+            messages = [
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/png;base64,{image_b64}",
+                                "detail": "low",  # "low" = cheaper, still readable at 1280px
                             },
-                            {"type": "text", "text": question},
-                        ],
-                    },
-                ],
-            )
+                        },
+                        {"type": "text", "text": question},
+                    ],
+                },
+            ]
+            response = meter().pay(self.VISION_MODEL, messages, self.MAX_TOKENS, lambda: client.chat.completions.create(
+                model=self.VISION_MODEL, max_tokens=self.MAX_TOKENS, messages=messages))
             return response.choices[0].message.content.strip()
 
         except RuntimeError:

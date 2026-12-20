@@ -302,6 +302,7 @@ class JobApply:
         self.engine, self._send, self._photo, self._with_page, self._file = engine, send, photo, on_page, file
         self.store, self.tasks = store or Store(":memory:"), tasks or Tasks()
         self.bank = Answers(self.store)
+        self.mind = getattr(engine, "mind", None) or engine.backend     # Muse, set by bootstrap: it decides and writes, and has no way to click
         self.run = None                 # the queue's Run while a command is worked on
         self.rest = ""                  # what followed the command
         self.report_lines: list = []    # functions that add a line to the daily report
@@ -312,7 +313,7 @@ class JobApply:
     @classmethod
     def handles(cls, command: str) -> bool:
         word, _, number = command[1:].partition("_")
-        return word in cls.WORDS and (not number or number.isdigit())
+        return word in cls.WORDS and (not number or re.fullmatch(r"\d+(_\d+)?", number) is not None)
 
     def handle(self, chat_id: int, text: str, run=None) -> str | None:
         command, _, rest = text.partition(" ")
@@ -325,7 +326,7 @@ class JobApply:
         except kit.KitError as e:
             self._send(chat_id, str(e))
         except ApplyError as e:
-            if e.transient and word not in ("submit", "skip"):       # nothing was sent yet: the queue tries again
+            if e.transient and word not in ("submit", "skip", "write"):      # nothing was sent yet: the queue tries again
                 raise Transient(str(e)) from e
             self._send(chat_id, str(e))
 
@@ -415,7 +416,7 @@ class JobApply:
             raise ApplyError("That link has no application form I can fill: it may be a job board page or want an account "
                              "first. I left it open on the laptop:\n" + work["job"]["apply_url"])
 
-        papers = job.get("kit") or kit.build(self.engine.backend, job)
+        papers = job.get("kit") or kit.build(self.mind, job)
         job["kit"] = papers
 
         def facts_of(page):
@@ -434,7 +435,7 @@ class JobApply:
         # With the state: "Denton" alone is also a town in England.
         facts.setdefault("location", next((c for c in me.get("contact", ()) if facts.get("city") and c.startswith(facts["city"] + ",")),
                                           ", ".join(filter(None, (facts.get("city"), facts.get("state"))))))
-        known = choose(self.engine.backend, self.bank, fields, facts, job)
+        known = choose(self.mind, self.bank, fields, facts, job)
         if self.engine.policy.halted:
             raise ApplyError("Stopped.")
 

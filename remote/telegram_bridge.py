@@ -27,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from brain.budget import meter
+from brain.budget import CEILING_USD, meter
 from brain.engine import _is_stop
 from brain.memory import redact_obj
 from brain.tools.registry import ToolContext
@@ -56,6 +56,7 @@ HELP = (
     "/hunt        find jobs and get the papers ready\n"
     "/cards       open the job cards on the laptop\n"
     "/report      jobs today, and what is due\n"
+    "/cost        what the AI cost today, per task\n"
     "/jobs        your ElevateU jobs; nothing is sent without your tap\n"
     "/claude      run Claude Code in one of your repos\n"
     "/codex       the same with Codex\n"
@@ -151,7 +152,7 @@ class TelegramBridge(TelegramSender):
         self.store = store or Store(":memory:")
         self.job_apply = JobAgent(engine, self.send_message, self.send_photo, store=self.store, tasks=self.tasks, file=self.send_file)
         self.night = Night(self.store, halted=lambda: engine.policy.halted)
-        self.job_apply.report_lines += [lambda: (f"🤖 {said}" if (said := meter().line()) else "")]
+        self.job_apply.report_lines.append(lambda: "\n" + meter().report())
         # Let tools and monitors reach the phone.
         engine.notify = self.notify
 
@@ -265,6 +266,11 @@ class TelegramBridge(TelegramSender):
             done = getattr(self.tasks, word)(int(number))
             return self.send_message(chat_id, f"#{number}: {'cancelled' if word == 'cancel' else 'back in the queue'}." if done
                                      else f"#{number} is not open any more.")
+        if word == "cost":
+            if number == "more":             # the only way past the daily limit, and only from your own chat
+                meter().allow_more()
+            ask = meter().day_limit() < CEILING_USD
+            return self.send_message(chat_id, meter().report(), [(f"Allow up to ${CEILING_USD:.2f} today", "/cost_more")] if ask else ())
         if command == "/whoami":
             return self.send_message(chat_id, f"Your Telegram user ID is {user_id}.")
         if command == "/stop":
@@ -293,7 +299,7 @@ class TelegramBridge(TelegramSender):
         if command:
             if not (self.job_apply.handles(command) or command in ("/status", "/ram", "/log", "/call", "/night")):
                 return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
-            tap = word in ("submit", "skip", "drop", "cards", "report", "followups")
+            tap = word in ("submit", "skip", "drop", "write", "pass", "reword", "applied", "cards", "report", "followups")
             self._queue(chat_id, "command", command + text[len(command):], key, URGENT if tap else NORMAL)
         else:
             # Words answer an open question; otherwise they are a task of their own, never mixed into the running one.

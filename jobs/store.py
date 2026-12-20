@@ -33,7 +33,9 @@ class Store:
             create table if not exists jobs(id integer primary key, key text unique, state text, data text,
                 follow_up text default '', created real, updated real);
             create table if not exists answers(key text primary key, question text, answer text, options text, source text, day text);
-            create table if not exists notes(key text primary key, value text);""")
+            create table if not exists notes(key text primary key, value text);
+            create table if not exists people(id integer primary key, job int, company text, url text unique, data text, state text default 'draft',
+                version int default 1, sent_at text default '', follow_up text default '');""")
 
     def sql(self, sql: str, *args) -> list[dict]:
         with self._lock, self._db:

@@ -13,6 +13,9 @@ import json
 import re
 from datetime import date
 
+from brain.budget import OverBudget
+from brain.llm import LLMError
+
 from .store import Store
 
 # Agreeing to one company's papers says nothing about the next company's.
@@ -125,7 +128,7 @@ def choose(backend, bank: Answers, fields: list[dict], facts: dict, job: dict) -
     ask = [f for f in open_fields if f["id"] not in known and kind(f["label"]) != "consent"]
     if not ask:
         return known
-    out = backend.chat([
+    asked = [
         {"role": "system", "content": (
             "You fill job application forms from a person's saved facts. Reply with only a JSON object: "
             '{"<field id>": {"value": "...", "from": "<name of the fact used>"}}. Use only the facts; never guess, infer or '
@@ -136,11 +139,11 @@ def choose(backend, bank: Answers, fields: list[dict], facts: dict, job: dict) -
         {"role": "user", "content": json.dumps({
             "job": {k: job.get(k) for k in ("title", "company", "location")}, "facts": facts,
             "fields": [{**{k: f.get(k) for k in ("id", "type", "label", "required")}, "options": (f.get("options") or [])[:60],
-                        **({"more_options": True} if len(f.get("options") or []) > 60 else {})} for f in ask]}, ensure_ascii=False)}],
-        max_tokens=6000).content
+                        **({"more_options": True} if len(f.get("options") or []) > 60 else {})} for f in ask]}, ensure_ascii=False)}]
     try:
+        out = backend.chat(asked, max_tokens=6000).content
         got = json.loads(out[out.index("{"):out.rindex("}") + 1])
-    except ValueError:
+    except (ValueError, LLMError, OverBudget):
         got = {}                        # nothing usable: everything required is asked instead
     by_id = {f["id"]: f for f in ask}
     for field_id, a in got.items():

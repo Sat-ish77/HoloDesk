@@ -37,6 +37,7 @@ APPROVAL_TIMEOUT_SEC = 600
 _PROGRESS_EVERY_SEC = 3
 _PRIVATE_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|^TWILIO|^CLAUDE|^ANTHROPIC", re.I)
 _SECRET_FILE = re.compile(r"(^|[\\/\s\"'=])\.env\b(?!\.example)|credentials|id_rsa|\.pem\b|\.key\b", re.I)
+_ON_PLAN = "Coding only runs on your plan here. Sign out, then sign in with your Claude or ChatGPT account."
 # Bash syntax classify_shell (written for PowerShell) does not split on.
 _SHELL_TRICKS = re.compile(r"""[<>(){}$`]|(?<!&)&(?!&)|\\["']""")
 _READ_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead"}
@@ -235,6 +236,9 @@ class CodeBridge:
         for event in self._events():
             kind = event.get("type")
             self._remember(event.get("session_id"))
+            if event.get("subtype") == "init" and event.get("apiKeySource", "none") != "none":
+                self.stop()
+                return False, f"it is signed in with an API key, which is paid per use. {_ON_PLAN}"
             if kind == "control_request":
                 request = event.get("request") or {}
                 if request.get("subtype") != "can_use_tool":
@@ -356,6 +360,12 @@ class CodexBridge(CodeBridge):
         return [exe, "app-server"]
 
     def _talk(self, chat_id: int, task: str) -> tuple[bool, str]:
+        try:
+            paid = bool(json.loads((Path.home() / ".codex" / "auth.json").read_text(encoding="utf-8")).get("OPENAI_API_KEY"))
+        except (OSError, ValueError):
+            paid = False
+        if paid:
+            return False, f"it is signed in with an API key, which is paid per use. {_ON_PLAN}"
         options = {"cwd": str(self.repo), "approvalPolicy": "untrusted", "approvalsReviewer": "user",
                    "sandbox": "workspace-write",
                    # No desktop plugins (computer use, browser): their calls would not come through judge().

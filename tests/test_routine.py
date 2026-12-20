@@ -1,5 +1,6 @@
 """Costs, habits, the night shift, and hands and wake words without a camera or microphone."""
 import subprocess
+import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 
@@ -28,25 +29,150 @@ class Http:
 
 
 # ---------------------------------------------------------------- costs
-def test_calls_are_priced_and_a_task_and_a_day_stop_at_their_limit(monkeypatch):
-    m = budget.Meter(":memory:", day_usd=1.0, task_usd=0.5, task_calls=60)
+def paid(monkeypatch, http=None, path=":memory:"):
+    m = budget.Meter(path)
     monkeypatch.setattr(budget, "_meter", m)
-    http = Http()
-    llm = OpenAICompatibleBackend("https://api.openai.com/v1", "k", "gpt-5.5", session=http)
-    m.task = "1:1"
-    llm.chat([{"role": "user", "content": "a"}])
-    assert m.line("1:1") == "1 AI call, $0.30"                       # 50k at $5, 50k cached at $0.50, 1k out at $30, per million
-    llm.chat([{"role": "user", "content": "a"}])
-    assert len(http.bodies) == 1                                     # the same question again is free
-    llm.chat([{"role": "user", "content": "b"}])
-    with pytest.raises(budget.OverBudget, match="this task"):
-        llm.chat([{"role": "user", "content": "c"}])
-    m.task = "2:1"
-    for text in "de":
-        llm.chat([{"role": "user", "content": text}])
-    with pytest.raises(budget.OverBudget, match="today's AI budget"):
-        llm.chat([{"role": "user", "content": "f"}])
+    http = http or Http()
+    return m, http, OpenAICompatibleBackend("https://api.openai.com/v1", "k", "gpt-5.4-mini", session=http, attempts=1)
+
+
+def ask(llm, text, **more):
+    return llm.chat([{"role": "user", "content": text}], **more)
+
+
+def test_the_limits_are_in_the_code_and_env_can_only_lower_them(monkeypatch):
+    for name in ("DAILY", "TASK", "MONTHLY"):
+        monkeypatch.setenv(f"HOLODESK_{name}_USD", "50")
+    m = budget.Meter(":memory:")
+    assert (m.day_usd, m.task_usd, m.month_usd, budget.CEILING_USD) == (0.25, 0.10, 7.00, 1.00)
+    monkeypatch.setenv("HOLODESK_DAILY_USD", "0.05")
+    assert budget.Meter(":memory:").day_usd == 0.05
+
+
+def test_a_task_a_day_and_the_approved_dollar_stop_before_the_call(monkeypatch):
+    m, http, llm = paid(monkeypatch)
+    spent, bodies = lambda: m._sum("1=1")[1], http.bodies
+    m.task, m.title = "1:1", "mail Asha"
+    ask(llm, "a")
+    assert m.line("1:1") == "1 AI call, $0.0457"                      # 50k at $0.75, 50k cached at $0.075, 1k out at $4.50, per million
+    ask(llm, "a")
+    assert len(bodies) == 1                                          # the same question again is free
+    ask(llm, "b")
+    with pytest.raises(budget.OverBudget, match=r"this task at its limit of \$0.10"):
+        ask(llm, "c " * 15_000)                                       # 9 cents used: this one could pass 10
+    assert len(bodies) == 2 and spent() < 0.10                       # refused before anything was sent
+    for task in "234":
+        m.task = task
+        try:
+            for text in "de":
+                ask(llm, task + text)
+        except budget.OverBudget:
+            break
+    with pytest.raises(budget.OverBudget, match="stopped for this day.*/cost_more"):
+        ask(llm, "f " * 15_000)
+    m.allow_more()
+    with pytest.raises(budget.OverBudget, match="stopped for this day.*starts again tomorrow"):
+        for i in range(60):
+            m.task = f"more:{i}"
+            ask(llm, str(i))
+    assert 0.9 < spent() < 1.05
     assert budget.price("gpt-9-new", 1000, 0, 0) == budget.price("gpt-5.5", 1000, 0, 0)
+
+
+def test_the_month_stops_even_on_an_approved_day(monkeypatch):
+    m, http, llm = paid(monkeypatch)
+    first = f"{datetime.now():%Y-%m}-00"                             # any other day of this month
+    m._db.execute("insert into calls(at, day, task, model, usd) values(0, ?, 'x', 'm', 6.999)", (first,))
+    m.allow_more()
+    with pytest.raises(budget.OverBudget, match=r"this month: \$7.00 of \$7.00.*on the 1st"):
+        ask(llm, "a" * 5000)
+    assert not http.bodies
+
+
+def test_warning_at_80_percent_and_the_stop_each_reach_the_phone_once(monkeypatch):
+    m, http, llm = paid(monkeypatch)
+    for i in range(5):
+        m.task = str(i)
+        ask(llm, str(i))
+    with pytest.raises(budget.OverBudget):
+        ask(llm, "x " * 30_000, model="gpt-5.5")
+    plan, *_ = planner()
+    told = []
+    plan.notify = told.append
+    night = datetime(2026, 12, 14, 0, 30)
+    plan.tick(night), plan.tick(night)
+    assert len(told) == 2 and "92% of this day" in told[0] and told[1].startswith("🔴 The AI is stopped for this day")
+
+
+def test_two_calls_at_the_same_moment_cannot_book_the_same_cents(monkeypatch, tmp_path):
+    """The overlay and the daemon are two programs on one file."""
+    meters, won = [budget.Meter(tmp_path / "u.db") for _ in range(2)], []
+
+    def grab(m, i):
+        m.task = str(i)
+        try:
+            won.append(m.reserve("x", 0, 0, usd=0.09))
+        except budget.OverBudget:
+            pass
+    threads = [threading.Thread(target=grab, args=(meters[i % 2], i)) for i in range(2)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    for i in range(2, 8):
+        grab(meters[i % 2], i)
+    assert len(won) == 2 and meters[0]._sum("1=1")[1] == 0.18        # a third would make 27 cents
+
+
+def test_a_refused_call_is_free_and_an_unanswered_one_is_not(monkeypatch):
+    class Bad(Http):
+        def post(self, url, **more):
+            if self.what == "400":
+                return NS(status_code=400, headers={}, text="no")
+            raise OSError(self.what)
+    m, http, llm = paid(monkeypatch, Bad())
+    for what, calls in (("400", 0), ("NewConnectionError: offline", 0), ("Read timed out", 1)):
+        http.what = what
+        with pytest.raises(Exception):
+            ask(llm, "a")
+        assert m._sum("1=1")[0] == calls, what
+
+
+def test_the_other_paid_clients_go_through_the_same_meter(monkeypatch):
+    import connectors.openai_client as oc
+    from brain.tools import computer
+    from speech.stt import CloudSTT
+    m = budget.Meter(":memory:")
+    monkeypatch.setattr(budget, "_meter", m)
+    m._db.execute("insert into calls(at, day, task, model, usd) values(0, ?, 'x', 'm', 0.25)", (f"{datetime.now():%Y-%m-%d}",))
+    sent = []
+    create = lambda **k: sent.append(k)
+    client = oc.OpenAIClient()
+    client._client = NS(chat=NS(completions=NS(create=create)))
+    with pytest.raises(RuntimeError, match="stopped for this day"):
+        client.vision_query("aGk=", "what is this")
+    with pytest.raises(budget.OverBudget):
+        computer.computer_task({"goal": "x"}, NS(engine=None), client=NS(beta=NS(messages=NS(create=create))), pyautogui=NS(size=lambda: (100, 100)))
+    assert CloudSTT(base_url="https://api.openai.com/v1", api_key="k" * 30, session=NS(post=create)).transcribe(b"0" * 9000)["text"] == ""
+    assert sent == []
+
+
+def test_cost_command_and_only_your_tap_lifts_the_day(monkeypatch):
+    from remote.telegram_bridge import TelegramBridge
+    m, http, llm = paid(monkeypatch)
+    with m.billing("7:1", "mail Asha"):
+        ask(llm, "a")
+    engine, _, _ = make_engine([])
+    sent = []
+    bridge = TelegramBridge(engine, "T", {7})
+    bridge.send_message = lambda chat, text, buttons=(): sent.append((text, list(buttons)))
+
+    def says(user, text):
+        bridge.handle_update({"update_id": 1, "message": {"chat": {"id": user, "type": "private"}, "from": {"id": user}, "text": text, "date": datetime.now().timestamp()}})
+    says(7, "/cost")
+    assert "AI today: $0.0457 of $0.25" in sent[0][0] and "$0.0457  mail Asha (1 call)" in sent[0][0] and "gpt-5.4-mini" in sent[0][0]
+    assert sent[0][1] == [("Allow up to $1.00 today", "/cost_more")]
+    says(8, "/cost_more")
+    assert m.day_limit() == 0.25
+    says(7, "/cost_more")
+    assert m.day_limit() == 1.00 and "of $1.00" in sent[-1][0] and sent[-1][1] == []
 
 
 def test_a_task_over_its_limit_ends_with_a_plain_message():
@@ -55,11 +181,32 @@ def test_a_task_over_its_limit_ends_with_a_plain_message():
     assert reply.text == "I stopped this task: limit" and not reply.transient and len(log) == 1
 
 
-def test_the_strong_model_plans_and_comes_back_when_a_step_fails():
-    engine, backend, _ = make_engine([call("system_status"), call("open_app", name="a"), call("broken"), call("open_app", name="b"), say("Done.")])
-    engine.cfg.chat_model, engine.cfg.fast_model, engine.cfg.vision_model = "strong", "fast", "v"
+def test_the_small_model_works_and_the_strong_one_only_replans(monkeypatch):
+    m = budget.Meter(":memory:")
+    monkeypatch.setattr(budget, "_meter", m)
+    script = [call("system_status"), call("broken"), call("open_app", name="a"), call("broken", again=1), call("open_app", name="b"), call("open_app", name="c"), say("Done.")]
+    engine, backend, _ = make_engine(script)
+    engine.cfg.max_turns = 9
+    engine.cfg.chat_model, engine.cfg.fast_model, engine.cfg.vision_model = "gpt-5.4-mini-strong", "fast", "v"
     engine.reply("do several things please")
-    assert [c["model"] for c in backend.calls] == ["strong", "fast", "fast", "strong", "strong"]
+    assert [c["model"] for c in backend.calls] == ["fast"] * 4 + ["gpt-5.4-mini-strong"] * 2 + ["fast"]
+    m._db.execute("insert into calls(at, day, task, model, usd) values(0, ?, 'x', 'm', 0.249)", (f"{datetime.now():%Y-%m-%d}",))
+    engine.backend.script, engine.backend.calls = list(script), []
+    engine.reply("do several things please")
+    assert {c["model"] for c in backend.calls} == {"fast"}           # no money for the strong one
+
+
+def test_a_picture_only_after_a_cheaper_look_or_when_you_ask_for_it():
+    from brain.tools.registry import Tool
+    seen = []
+    tools = [Tool("look_at_screen", "Picture.", lambda a, c: seen.append(1) or {"ok": True, "answer": "a page"}), Tool("look", "Controls.", lambda a, c: {"ok": True})]
+    engine, backend, _ = make_engine([call("look_at_screen"), call("look"), call("look_at_screen"), say("It is open.")], extra_tools=tools)
+    engine.reply("is the mail gone")
+    refused = next(x["content"] for x in backend.calls[1]["messages"] if x["role"] == "tool")
+    assert "costs money" in refused and seen == [1]
+    engine, *_ = make_engine([call("look_at_screen"), say("A page.")], extra_tools=tools)
+    engine.reply("what's on my screen")
+    assert seen == [1, 1]
 
 
 # ---------------------------------------------------------------- habits

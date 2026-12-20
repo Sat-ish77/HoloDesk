@@ -117,6 +117,12 @@ def _frozen_tabs(port: int) -> list[str]:
         return []
     with ThreadPoolExecutor(8) as pool:
         stuck = [t for t, dead in zip(tabs, pool.map(frozen, tabs)) if dead]
+    # Most are only put to sleep by Chrome to save memory, and wake up in front.
+    for tab in list(stuck):
+        requests.get(f"http://127.0.0.1:{port}/json/activate/{tab['id']}", timeout=5)
+        time.sleep(1)
+        if not frozen(tab):
+            stuck.remove(tab)
     yours = []
     for tab in tabs:
         if _OWN_PAGES.search(tab["url"]) or tab in stuck and "elevateuapp.org/job" in tab["url"]:

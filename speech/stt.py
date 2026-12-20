@@ -67,7 +67,11 @@ class CloudSTT:
                 "prompt": _prompt()}
         if language and language != "auto":
             data["language"] = language
-        resp = self._http().post(
+        if "groq.com" not in self.base_url:         # the free tier; others take about $0.006 a minute
+            from brain.budget import meter
+            seconds = len(audio) / (16000 if filename.endswith(".wav") else 1500)
+            meter().reserve(self.model, 0, 0, usd=seconds / 60 * 0.006)
+        resp =self._http().post(
             f"{self.base_url}/audio/transcriptions",
             headers={"Authorization": f"Bearer {self.api_key}"},
             data=data, files={"file": (filename, audio)}, timeout=self.timeout_sec)

@@ -436,7 +436,7 @@ def test_a_tool_that_needs_an_ok_is_held_by_the_same_policy_and_resumed():
         return {"ok": True, "message": "Sent."}
     engine, backend, _ = make_engine([call("computer_task", goal="send the mail"), say("It is sent.")],
                                      extra_tools=[Tool("computer_task", "Eye and mouse.", eye_and_mouse)])
-    asked = engine.reply("send the mail with the mouse")
+    asked = engine.reply("press the send button you see on the screen")
     assert asked.needs_confirmation and "click Send in the mail window" in asked.text
     assert engine.policy.get_pending("voice").tool == "computer_task"
     assert engine.reply("yes").text == "It is sent."

@@ -85,7 +85,9 @@ Send text or a voice note to your bot. Only your account is obeyed.
 | `/log` | The last actions it ran |
 | `/hunt` | Finds jobs now: filters, ranks, makes the resume and letter, sends up to 3 cards |
 | `/cards` | Opens the job cards on the laptop |
-| `/report` | Today's jobs, follow-ups and AI cost |
+| `/report` | Today's jobs, people written to, follow-ups and AI cost |
+| `/cost` | What the AI cost today and this month, per task |
+| `/reach_N` | Finds the right people at a company you applied to |
 | `/jobs` or `/jobs data analyst` | Ranked jobs from ElevateU |
 | `/apply_1` | Fills that job's form and shows you a picture |
 | `/submit_N` / `/skip_N` | Send that exact form, or drop it |
@@ -106,7 +108,21 @@ Each card shows the job, pay, sponsorship evidence, your resume and letter, peop
 
 If a form asks something new, you get all the questions in one message. Reply "1 yes 2 no". It remembers your answers.
 
-Messages to recruiters are drafts. You send them yourself, then tap `/sent_N`.
+Applied on the company's site yourself? Tap **I applied myself** so it moves on to the people.
+
+**Muse** (Meta's AI) ranks the jobs, writes the letters, fills open form answers and judges people. Your resume facts, form facts and the job text go to Meta for that. Fixed rules check everything it returns. Without money or a connection, plain versions are used.
+
+## Writing to recruiters
+
+After you apply, it looks on LinkedIn for a recruiter, HR, a hiring manager and alumni of your school, and sends you one card per person with the note, your resume and letter.
+
+- **Yes, send** sends exactly that text as a LinkedIn invitation. A changed note needs a new yes.
+- **No** drops them. **Edit** changes the note: `/reword_3 shorter`, `/reword_3 Hi Ana, ...`, or `/reword_3 ana@company.com` to send it by Gmail.
+- Three people per company at most, nine messages a day, and a reminder after 7 days.
+- It says you share a school only after reading it in that person's Education section.
+- If LinkedIn shows a limit or a check, everything stops until you look and tap `/unpause`.
+
+LinkedIn does not allow tools like this and can limit an account that uses one. The small numbers lower that risk; they do not remove it.
 
 ## HoloDesk or ElevateU's Auto Apply?
 
@@ -126,13 +142,21 @@ It learns program names and hours only, and keeps them on this laptop. To turn p
 
 ## AI cost limits
 
-| Limit | Now | Change it in `.env` |
-|---|---|---|
-| Per day | $3.00 | `HOLODESK_DAILY_USD` |
-| Per task | $0.75 | `HOLODESK_TASK_USD` |
-| Calls per task | 60 | `HOLODESK_TASK_CALLS` |
+These are written in the code. `.env` can lower them, never raise them.
 
-At a limit it stops and tells you. Simple commands keep working.
+| Limit | Amount |
+|---|---|
+| Per day | $0.25 |
+| Per day after you tap **Allow up to $1.00 today** | $1.00, that day only |
+| Per task | $0.10 |
+| Per month | $7.00 |
+
+- Before each AI call it books the most that call can cost. If that does not fit, the call is not made.
+- At 80% you get a Telegram warning. At the limit the AI stops. Opening apps, volume, screenshots and other simple commands keep working and cost nothing.
+- `/cost` shows today, this month, and the cost of each task. The evening report has it too.
+- It counts OpenAI, Muse and Claude calls together. Groq's free speech to text costs nothing. `/claude` and `/codex` use your plans, not the API.
+- The small model does the work. The strong one gets two turns at most, after two failed steps or a failed check.
+- It reads a window's controls or the page before it takes a picture of the screen.
 
 ## When it asks first
 
@@ -154,12 +178,16 @@ At a limit it stops and tells you. Simple commands keep working.
 | A whole `/hunt` on the real ElevateU | Tested: 54 jobs read, 3 cards, about 3 minutes and 8 cents |
 | Filling a real form (Palantir) up to the preview | Tested, not submitted |
 | Resume and letter | Tested with the real AI, about 2 cents each job |
-| Finding people on LinkedIn | Tested, reading only |
+| Finding people on LinkedIn, with proof of a shared school | Tested, reading only |
+| The daily cost stop | Tested for real: the call was refused and cost nothing |
 | Night coding | Tested with one small real task |
 
 ## What does not work, or is not proven
 
 - **Pressing Submit on a real company's form:** never tested, on purpose. Check the first one closely.
+- **Sending a real LinkedIn note or recruiter email:** tested on pretend pages only. Check your first one on LinkedIn.
+- **Muse's answers:** tested with a stand-in, not yet with the real one.
+- **Mouse control by picture:** now uses a much cheaper model, not tried live yet.
 - **Resume layout 1 (your MTX resume):** missing. Save it as `data\resume\master.pdf`. Layouts 2 and 3 work.
 - **Resumes from ElevateU can be made up,** so HoloDesk makes its own from your real one.
 - **The hand mouse:** tested with made-up hand positions only, not a camera.

@@ -131,7 +131,7 @@ def test_people_are_real_matches_and_drafts_fit_linkedin():
             {"url": "https://l/in/b", "lines": ["LinkedIn Member", "Acme"]}, {"url": "https://l/in/c", "lines": ["Bo Ek", "Recruiter at Other"]}]
     found = people.read_people([r for r in rows if r["url"] != "https://l/in/v"], "recruiter", "Acme", "State University")
     assert [(p["name"], p["about"], p["url"]) for p in found] == [("Ana Li", "Recruiter at Acme", "https://l/in/a")]
-    assert people.read_people(rows, "alumni", "Acme", "State University") == []       # nothing says they went there
+    assert all(p["maybe_alumni"] for p in people.read_people(rows, "alumni", "Acme", "State University"))       # only their profile can prove it
     for role in ("recruiter", "alumni", "hiring manager"):
         assert len(people.draft(ME, JOB, {"name": "Ana Li", "role": role})) <= 300
     source = open(people.__file__, encoding="utf-8").read()
@@ -144,7 +144,6 @@ def make_agent(feed, read, tmp_path):
     agent = JobAgent(engine, lambda c, t, buttons=(): sent.append((t, buttons)), lambda *a: None, file=lambda c, p, cap="": files.append(p))
     agent._on_page = lambda fn, seconds=60: {"jobs": feed}
     agent._read = lambda job: {**job, **read.get(job["id"], {}), "applied": False}
-    agent._people = lambda job: []
     agent.live = lambda url: "gone" not in url
     return agent, sent, files
 
@@ -157,7 +156,7 @@ def test_a_hunt_filters_ranks_and_shows_cards_once(tmp_path):
     agent, sent, files = make_agent(feed, read, tmp_path)
     said = agent.handle(1, "/hunt")
     cards = [(t, b) for t, b in sent if b]
-    assert len(cards) == 1 and "AI Engineer\nOne" in cards[0][0] and [x[0] for x in cards[0][1]] == ["Apply", "Skip", "Edit"] and len(files) == 2
+    assert len(cards) == 1 and "AI Engineer\nOne" in cards[0][0] and [x[0] for x in cards[0][1]] == ["Apply", "Skip", "Edit", "I applied myself"] and len(files) == 2
     for why in ("Java role", "does not sponsor", "closed", "seen before"):
         assert why in said, said
     sent.clear()
@@ -165,6 +164,45 @@ def test_a_hunt_filters_ranks_and_shows_cards_once(tmp_path):
     agent.store.applied(agent.store.find({"title": "AI Engineer", "company": "One"}))
     agent.handle(1, "/report")
     assert "Applied: AI Engineer at One" in sent[-1][0]
+
+
+def test_muse_can_drop_or_move_a_job_but_never_bring_one_back(tmp_path):
+    feed = [{"id": i, "title": "AI Engineer", "company": c} for i, c in enumerate(("One", "Two", "Three"), 1)]
+    read = {i: {"description": "RAG agents Python" + (" No visa sponsorship." if i == 3 else ""), "apply_url": "https://a.test"} for i in (1, 2, 3)}
+    agent, sent, _ = make_agent(feed, read, tmp_path)
+    agent.mind = make_engine([say(json.dumps({"jobs": [{"id": "1", "fit": 20, "keep": False, "why": "Wants ten years."}, {"id": "2", "fit": 95, "keep": True, "why": "You built a RAG pipeline."},
+                                                       {"id": "3", "fit": 100, "keep": True, "why": "x"}]}))])[1]
+    said = agent.handle(1, "/hunt")
+    cards = [t for t, b in sent if b]
+    assert len(cards) == 1 and "AI Engineer\nTwo" in cards[0] and "Why: You built a RAG pipeline." in cards[0]
+    assert "1 not a fit, says Muse" in said and "does not sponsor" in said and "by rules only" not in said
+    assert len(agent.mind.calls[0]["messages"]) == 2 and "Three" not in agent.mind.calls[0]["messages"][1]["content"]      # one question for all, and only for those that passed
+
+
+def test_the_brain_of_job_work_is_muse_and_without_a_key_the_rules_do_it(monkeypatch):
+    from brain import budget
+    from brain.llm import LLMError
+    from jobs import muse
+    monkeypatch.delenv("META_API_KEY", raising=False)
+    with pytest.raises(LLMError):
+        muse.mind().chat([])
+    assert muse.pick_jobs(muse.mind(), ME, [JOB]) == {} and kit.letter(muse.mind(), JOB) == kit.plain_letter(ME, JOB)
+    monkeypatch.setenv("META_API_KEY", "k")
+    brain, sent = muse.mind(), []
+
+    class Http:
+        def post(self, url, headers=None, json=None, timeout=None):
+            sent.append((url, json))
+            raise AssertionError
+    brain._session = Http()
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with pytest.raises(LLMError):
+        brain.chat([{"role": "user", "content": "a"}], max_tokens=900)
+    url, body = sent[0]
+    assert url == "https://api.meta.ai/v1/chat/completions" and body["model"] == "muse-spark-1.3" and body["max_completion_tokens"] == 900 and body["reasoning_effort"] == "low"
+    budget.meter()._db.execute("insert into calls(at, day, task, model, usd) values(0, date('now', 'localtime'), 'x', 'm', 0.25)")
+    n = len(sent)
+    assert answers.choose(brain, answers.Answers(Store(":memory:")), [field(1, "Full name"), field(2, "Why us?")], {"full_name": "Sam"}, JOB) == {"1": "Sam"} and len(sent) == n
 
 
 def test_an_applied_job_stays_applied_and_comes_back_after_a_week():

@@ -17,6 +17,8 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
+from brain.budget import meter
+
 from .tasks import BACKGROUND
 
 logger = logging.getLogger(__name__)
@@ -58,6 +60,7 @@ class Planner(threading.Thread):
         super().__init__(daemon=True, name="holodesk-planner")
         self.store, self.tasks, self.chat_id, self.open_app, self.repos, self.front, self.idle = store, tasks, chat_id, open_app, repos, front, idle
         self.extra: list = []               # functions that add a line to the morning brief
+        self.notify = lambda text: None     # set by the daemon
         self._sampled = 0.0
         self.off = {w.strip() for w in os.getenv("HOLODESK_PLANNER_OFF", "").split(",")}        # e.g. "hunt,night,open"
         store.sql("create table if not exists habits(day text, weekend int, hour int, app text, times int, primary key(day, hour, app))")
@@ -71,6 +74,8 @@ class Planner(threading.Thread):
             time.sleep(60)
 
     def tick(self, now: datetime) -> None:
+        for text in meter().news():         # the overlay's spending too: both write to one file
+            self.notify(text)
         for name, start, end, command in self.DAY:
             if start <= now.hour < end and name not in self.off:
                 # The key makes it once a day, also across restarts.

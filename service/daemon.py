@@ -124,6 +124,7 @@ def main() -> int:
         {"name": name}, ToolContext(source="planner")))
     planner.extra.append(lambda: f"🌙 Last night:\n{said}" if (said := bridge.night.report()) else "")
     alerts.brief = planner.brief
+    planner.notify = bridge.notify
     alerts.start()
     if owner:
         planner.start()
