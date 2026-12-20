@@ -79,6 +79,8 @@ class Planner(threading.Thread):
             self.notify(text)
         if hunt := bridge.arrived(self.store):      # a decision file was saved: no tap needed to read it
             self.tasks.add("command", "/muse read", {"text": "/muse read"}, self.chat_id, key=f"muse:{hunt}")
+        if bridge.late(self.store):
+            self.tasks.add("command", "/muse end", {"text": "/muse end"}, self.chat_id, key=f"muse-end:{time.time() // 60}")
         for name, start, end, command in self.DAY:
             if start <= now.hour < end and name not in self.off:
                 # The key makes it once a day, also across restarts.

@@ -83,8 +83,9 @@ Send text or a voice note to your bot. Only your account is obeyed.
 | `/stop` | Refuse every action until `/resume` |
 | `/resume` | Work again |
 | `/log` | The last actions it ran |
-| `/hunt` | Finds jobs now, filters them and puts them in front of Muse |
-| `/muse ask`, `/muse read` | Sends the jobs to Muse, or reads its answer. Up to 3 good ones become cards |
+| `/hunt` | Finds jobs now, filters them and posts them for Muse |
+| `/muse` | Posts the jobs that still wait for Muse |
+| `/muse end` | Takes the Telegram tab back from Muse |
 | `/cards` | Opens the job cards on the laptop |
 | `/report` | Today's jobs, people written to, follow-ups and AI cost |
 | `/cost` | What the AI cost today and this month, per task |
@@ -101,15 +102,16 @@ Send text or a voice note to your bot. Only your account is obeyed.
 
 ## How Muse decides
 
-1. A hunt saves its jobs in `data/bridge/inbox.json`, opens Muse (meta.ai) in HoloDesk's Chrome and pastes them. Nothing is sent yet.
-2. You get a message. **Ask Muse** sends the text and waits for the answer. This is free and does not touch the AI limits.
-3. The decision is saved in `data/bridge/outbox.json`. Only jobs Muse calls applicable, on the employer's own form, become cards.
-4. The rest are skipped: aggregators like Adzuna, forms it can't fill, no sponsorship, poor fit. You see each reason, and `data/bridge/log.jsonl` keeps it.
+1. A hunt saves its jobs in `data/bridge/inbox.json` and posts them in this chat.
+2. Tap **Ask Muse**. HoloDesk opens this chat in Telegram Web in its Chrome and asks the Muse extension's side panel to judge them. This is free and does not touch the AI limits.
+3. Muse writes its decision into the chat as one message. HoloDesk saves it in `data/bridge/outbox.json` and closes the Telegram tab.
+4. Only jobs Muse calls applicable, on the employer's own form, become cards. The rest are skipped: aggregators like Adzuna, forms it can't fill, no sponsorship, poor fit. You see each reason, and `data/bridge/log.jsonl` keeps it.
 
-- If Muse asks you to log in, do that once on the laptop, then `/muse`.
-- You can also copy Muse's answer and tap **Read its answer**, or save it in Downloads with `outbox` in its name. A saved file is read within a minute.
-- **Use the API** asks the paid Muse instead, about 1 cent, inside the same limits.
-- Muse gets job texts, sponsorship records, your headline, graduation date and skills. It gets no name, contact, login, key or Telegram token.
+**While Muse has the tab it can't approve anything for you.** Its taps look the same as yours, so for that time the chat takes only its decision, `/stop` and `/muse end`. Submit, send and every other order are refused, from your phone too. It ends when Muse answers, or after 5 minutes.
+
+What it needs in HoloDesk's Chrome: Telegram Web signed in, and Muse's side panel open. If the panel is closed, click the Muse icon there once.
+
+Muse can read everything in this chat while the tab is open. HoloDesk never gives it the Telegram token, a login or a key. Don't ask Muse yourself to press Submit or Yes in Telegram: outside a review HoloDesk would take that as your own tap.
 
 ## Job cards
 
@@ -189,7 +191,7 @@ These are written in the code. `.env` can lower them, never raise them.
 | Voice notes | Tested with a computer-made voice, not yours |
 | Job filters | Tested on 598 real job posts |
 | A whole `/hunt` on the real ElevateU | Tested before Muse was added to it: 54 jobs read, about 3 minutes |
-| Pasting 10 jobs into Muse's real page | Tested, not sent |
+| Opening this chat in Telegram Web and typing into Muse's real side panel | Tested, not sent |
 | Filling a real form (Palantir) up to the preview | Tested, not submitted |
 | Resume and letter | Tested with the real AI, about 2 cents each job |
 | Finding people on LinkedIn, with proof of a shared school | Tested, reading only |
@@ -200,7 +202,7 @@ These are written in the code. `.env` can lower them, never raise them.
 
 - **Pressing Submit on a real company's form:** never tested, on purpose. Check the first one closely.
 - **Sending a real LinkedIn note or recruiter email:** tested on pretend pages only. Check your first one on LinkedIn.
-- **Muse's answers,** in Chrome and through the API: tested with a stand-in, not yet with the real one.
+- **Muse's answers,** in its side panel and through the API: tested with a stand-in, not yet with the real one.
 - **Mouse control by picture:** now uses a much cheaper model, not tried live yet.
 - **Resume layout 1 (your MTX resume):** missing. Save it as `data\resume\master.pdf`. Layouts 2 and 3 work.
 - **Resumes from ElevateU can be made up,** so HoloDesk makes its own from your real one.

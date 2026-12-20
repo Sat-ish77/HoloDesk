@@ -154,9 +154,8 @@ def test_a_hunt_filters_ranks_and_shows_cards_once(tmp_path):
     read = {1: {"description": "RAG agents Python", "apply_url": "https://jobs.lever.co/a"}, 3: {"description": "No visa sponsorship.", "apply_url": "https://b.test"},
             4: {"description": "Python", "apply_url": "https://c.test/gone"}}
     agent, sent, files = make_agent(feed, read, tmp_path)
-    agent.mind = make_engine([say('{"jobs": [{"id": "1", "fit": 90, "keep": true, "why": "Fits."}]}')])[1]
     said = agent.handle(1, "/hunt")
-    agent.handle(1, "/muse api")
+    decide(agent, {"One": ("applicable", "Fits.")})
     cards = [(t, b) for t, b in sent if len(b) == 4]
     assert len(cards) == 1 and "AI Engineer\nOne" in cards[0][0] and [x[0] for x in cards[0][1]] == ["Apply", "Skip", "Edit", "I applied myself"] and len(files) == 2
     for why in ("Java role", "does not sponsor", "closed", "seen before"):
@@ -168,18 +167,22 @@ def test_a_hunt_filters_ranks_and_shows_cards_once(tmp_path):
     assert "Applied: AI Engineer at One" in sent[-1][0]
 
 
+def decide(agent, choices):
+    """Muse's message in the chat."""
+    box = agent._box()
+    agent.handle(1, "/muse said " + json.dumps({"hunt": box["hunt"], "decisions": [
+        {"id": j["id"], "decision": choices[j["company"]][0], "sponsorship": "unknown", "why": choices[j["company"]][1]} for j in box["jobs"] if j["company"] in choices]}))
+
+
 def test_muse_can_drop_a_job_but_never_bring_one_back(tmp_path):
     feed = [{"id": i, "title": "AI Engineer", "company": c} for i, c in enumerate(("One", "Two", "Three"), 1)]
     read = {i: {"description": "RAG agents Python" + (" No visa sponsorship." if i == 3 else ""), "apply_url": "https://jobs.lever.co/a"} for i in (1, 2, 3)}
     agent, sent, _ = make_agent(feed, read, tmp_path)
-    agent.mind = make_engine([say(json.dumps({"jobs": [{"id": "1", "fit": 20, "keep": False, "why": "Wants ten years."}, {"id": "2", "fit": 95, "keep": True, "why": "You built a RAG pipeline."},
-                                                       {"id": "3", "fit": 100, "keep": True, "why": "x"}]}))])[1]
     said = agent.handle(1, "/hunt")
-    agent.handle(1, "/muse api")
+    assert [j["company"] for j in agent._box()["jobs"]] == ["One", "Two"] and "does not sponsor" in said
+    decide(agent, {"One": ("skip", "Wants ten years."), "Two": ("applicable", "You built a RAG pipeline."), "Three": ("applicable", "x")})
     cards = [t for t, b in sent if len(b) == 4]
-    assert len(cards) == 1 and "AI Engineer\nTwo" in cards[0] and "Why: You built a RAG pipeline." in cards[0]
-    assert "Wants ten years." in sent[-1][0] and "does not sponsor" in said
-    assert len(agent.mind.calls[0]["messages"]) == 2 and "Three" not in agent.mind.calls[0]["messages"][1]["content"]      # one question for all, and only for those that passed
+    assert len(cards) == 1 and "AI Engineer\nTwo" in cards[0] and "Why: You built a RAG pipeline." in cards[0] and "Wants ten years." in sent[-1][0]
 
 
 def test_the_brain_of_job_work_is_muse_and_without_a_key_the_rules_do_it(monkeypatch):
@@ -189,7 +192,7 @@ def test_the_brain_of_job_work_is_muse_and_without_a_key_the_rules_do_it(monkeyp
     monkeypatch.delenv("META_API_KEY", raising=False)
     with pytest.raises(LLMError):
         muse.mind().chat([])
-    assert muse.pick_jobs(muse.mind(), ME, [JOB]) == {} and kit.letter(muse.mind(), JOB) == kit.plain_letter(ME, JOB)
+    assert kit.letter(muse.mind(), JOB) == kit.plain_letter(ME, JOB)
     monkeypatch.setenv("META_API_KEY", "k")
     brain, sent = muse.mind(), []
 

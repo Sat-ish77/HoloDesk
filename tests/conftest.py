@@ -19,11 +19,10 @@ def own_meter(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def own_bridge(tmp_path, monkeypatch):
-    """Tests never touch the real bridge folder, Downloads or clipboard."""
+    """Tests never touch the real bridge folder or Downloads."""
     from jobs import bridge
     monkeypatch.setattr(bridge, "DIR", tmp_path / "bridge")
     monkeypatch.setattr(bridge, "DOWNLOADS", tmp_path / "downloads")
-    monkeypatch.setattr(bridge, "_clipboard", lambda: "")
 
 
 @pytest.fixture(scope="session")

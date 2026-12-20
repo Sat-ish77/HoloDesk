@@ -326,7 +326,7 @@ class JobApply:
         except kit.KitError as e:
             self._send(chat_id, str(e))
         except ApplyError as e:
-            if e.transient and word not in ("submit", "skip", "write"):      # nothing was sent yet: the queue tries again
+            if e.transient and word not in ("submit", "skip", "write", "muse"):      # nothing was sent yet: the queue tries again
                 raise Transient(str(e)) from e
             self._send(chat_id, str(e))
 

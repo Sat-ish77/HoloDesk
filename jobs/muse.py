@@ -50,24 +50,6 @@ def _rows(got: dict, name: str) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
-def pick_jobs(backend, me: dict, jobs: list[dict]) -> dict:
-    """{job id: {'fit', 'keep', 'why'}}, all jobs in one question."""
-    if not jobs:
-        return {}
-    got = _ask(backend, (
-        "You choose jobs for one person. For every job answer {\"jobs\": [{\"id\": \"...\", \"fit\": 0 to 100, \"keep\": true or false, \"why\": \"one short plain "
-        "sentence\"}]}. Keep a job only when someone with exactly these facts has a fair chance and would learn from it. Use only the facts and the posting."),
-        {"person": {k: me[k] for k in ("headline", "graduates", "experience", "projects", "skills")},
-         "jobs": [{"id": str(j["id"]), "title": j["title"], "company": j["company"], "location": j.get("location"),
-                   "posting": (j.get("description") or "")[:1800]} for j in jobs]}, 2500)
-    out = {}
-    for row in _rows(got, "jobs"):
-        fit = row.get("fit")
-        if isinstance(fit, (int, float)) and isinstance(row.get("keep"), bool):
-            out[str(row.get("id"))] = {"fit": max(0, min(100, round(fit))), "keep": row["keep"], "why": str(row.get("why") or "")[:200]}
-    return out
-
-
 _NOTE = (f"A note is under {people.NOTE_CHARS} characters, best near 220. It starts with \"Hi <first name>,\", names the company, says one true thing the person built "
          "that fits this role and asks one small question. Plain warm words, no dashes, no links, no flattery, no number that is not in the facts. "
          "Say \"I applied\" only when applied is true. Mention a shared school only when school_confirmed is true. ")

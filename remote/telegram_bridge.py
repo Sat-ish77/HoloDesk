@@ -32,6 +32,7 @@ from brain.engine import _is_stop
 from brain.memory import redact_obj
 from brain.tools.registry import ToolContext
 from remote.code_bridge import CodeBridge, CodexBridge
+from jobs import bridge as muse_bridge
 from jobs.agent import JobAgent
 from jobs.store import Store
 from service.night import Night
@@ -152,6 +153,7 @@ class TelegramBridge(TelegramSender):
         self.tasks.kinds.update(chat=self._chat, command=self._command)
         self.store = store or Store(":memory:")
         self.job_apply = JobAgent(engine, self.send_message, self.send_photo, store=self.store, tasks=self.tasks, file=self.send_file)
+        self.job_apply.bot = lambda: self.call("getMe")["id"]
         self.night = Night(self.store, halted=lambda: engine.policy.halted)
         self.job_apply.report_lines.append(lambda: "\n" + meter().report())
         # Let tools and monitors reach the phone.
@@ -253,6 +255,12 @@ class TelegramBridge(TelegramSender):
         command = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
         word, _, number = command[1:].partition("_")
 
+        if muse_bridge.is_decision(self.store, text):
+            return self._queue(chat_id, "command", "/muse said " + text, key, URGENT)
+        if muse_bridge.shut(self.store) and command not in ("/stop", "/resume", "/status", "/tasks", "/help") and text != "/muse end" \
+                and (command or not self.tasks.running or not _is_stop(text)):
+            return self.send_message(chat_id, "Muse has this chat open on the laptop, so I can't tell its taps from yours and I did nothing. Try again when it is done, or /muse end.")
+
         # These answer at once, whatever the queue is doing.
         if command in ("/start", "/help"):
             return self.send_message(chat_id, HELP)
@@ -300,7 +308,7 @@ class TelegramBridge(TelegramSender):
         if command:
             if not (self.job_apply.handles(command) or command in ("/status", "/ram", "/log", "/call", "/night")):
                 return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
-            tap = word in ("submit", "skip", "drop", "write", "pass", "reword", "applied", "cards", "report", "followups")
+            tap = word in ("submit", "skip", "drop", "write", "pass", "reword", "applied", "cards", "report", "followups", "muse")
             self._queue(chat_id, "command", command + text[len(command):], key, URGENT if tap else NORMAL)
         else:
             # Words answer an open question; otherwise they are a task of their own, never mixed into the running one.
