@@ -15,6 +15,7 @@ from __future__ import annotations
 import atexit
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -31,14 +32,22 @@ LOCK = DATA / "daemon.lock"
 logger = logging.getLogger("holodesk.daemon")
 
 
+class NoToken(logging.Formatter):
+    """A network error quotes the whole address, and Telegram's has the bot token in it."""
+
+    def format(self, record) -> str:
+        return re.sub(r"bot\d+:[\w-]+", "bot<hidden>", super().format(record))
+
+
 def _setup_logging() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     handlers: list[logging.Handler] = [RotatingFileHandler(
         DATA / "holodesk_daemon.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")]
     if sys.stderr is not None:           # pythonw.exe has no console
         handlers.append(logging.StreamHandler())
-    logging.basicConfig(level=logging.INFO, handlers=handlers,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for handler in handlers:
+        handler.setFormatter(NoToken("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=handlers)
 
 
 def _acquire_lock() -> bool:

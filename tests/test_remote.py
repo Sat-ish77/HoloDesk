@@ -230,3 +230,15 @@ def test_a_task_cut_off_by_a_crash_is_told_what_it_already_did():
     engine.backend.script = [lambda m, t: say("carried on" if '"open_app"' in m[-1]["content"] and "Do not repeat" in m[-1]["content"] else "lost")]
     drain(bridge)
     assert "Carrying on" in http.messages()[-2] and http.messages()[-1] == "carried on"
+
+
+def test_the_bot_token_never_reaches_the_log():
+    import logging
+    from service.daemon import NoToken
+    try:
+        raise ConnectionError("GET /bot123456789:AAE-secret_part/getUpdates failed")
+    except ConnectionError as e:
+        import sys
+        record = logging.LogRecord("x", logging.WARNING, "", 0, "polling error: %s", (e,), sys.exc_info())
+    said = NoToken("%(message)s").format(record)
+    assert "secret_part" not in said and said.count("bot<hidden>") == 2

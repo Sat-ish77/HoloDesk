@@ -114,7 +114,7 @@ Messages to recruiters are drafts. You send them yourself, then tap `/sent_N`.
 |---|---|
 | 1 to 5 am | Coding tasks from `data/backlog.md`, at most 3, on separate branches. It never pushes |
 | From 6 am | One job hunt |
-| 8 am | Morning brief |
+| 9 am | Morning brief |
 | From 7 pm | Daily report |
 | While you are away | Opens up to 2 programs you usually use at that hour, after it has seen the habit on 3 days |
 
