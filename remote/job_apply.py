@@ -19,11 +19,12 @@ import json
 import logging
 import re
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote_plus
 
 from jobs import kit
-from jobs.answers import CONSENT, Answers, ask_text, choose, kind, questions
+from jobs.answers import CONSENT, Answers, ask_text, choose, kind, plain, questions
 from jobs.store import Store, job_key
 from service.tasks import Tasks, Transient
 
@@ -44,6 +45,10 @@ _NEVER = re.compile(r"social security|\bssn\b|passport|bank|card number|routing|
 # Every fillable field, with its label and choices. Radios count as one field per group.
 _SCAN = r"""() => {
   const text = e => (e ? e.innerText || e.textContent || '' : '').replace(/\s+/g, ' ').trim();
+  const asks = e => {                            // Lever keeps the question outside the input's own label
+    const box = e.closest('.application-question');
+    return text(box && box.querySelector('.application-label'));
+  };
   const label = e => {
     const by = (e.getAttribute('aria-labelledby') || '').split(' ').map(i => text(document.getElementById(i))).join(' ').trim();
     const own = e.labels && e.labels[0] && e.labels[0].cloneNode(true);       // a label around a select holds its options too
@@ -59,22 +64,25 @@ _SCAN = r"""() => {
     if (e.getAttribute('aria-hidden') === 'true' && type !== 'file') continue;
     const id = String(++n);
     e.setAttribute('data-hd', id);
-    if (type === 'radio') {
-      const box = e.closest('fieldset, [role=radiogroup]');
-      const q = text(box && (box.querySelector('legend') || document.getElementById(box.getAttribute('aria-labelledby')))) || e.name;
+    if (type === 'radio' || type === 'checkbox' && (asks(e) || e.name && document.getElementsByName(e.name).length > 1)) {
+      const box = e.closest('fieldset, [role=radiogroup], [role=group]');
+      const q = asks(e) || text(box && (box.querySelector('legend') || document.getElementById(box.getAttribute('aria-labelledby')))) || e.name;
       let g = groups[e.name];
-      if (!g) { g = groups[e.name] = {id, type, label: q, options: [], ids: [], value: '', required: false}; out.push(g); }
+      if (!g) {
+        g = groups[e.name] = {id, type: type === 'radio' ? type : 'checkboxes', label: q.slice(0, 300), options: [], ids: [], value: '', required: /[*\u2731]\s*$/.test(q)};
+        out.push(g);
+      }
       g.options.push(label(e)); g.ids.push(id);
-      if (e.checked) g.value = label(e);
+      if (e.checked) g.value = g.value ? `${g.value}; ${label(e)}` : label(e);
       g.required = g.required || e.required;
       continue;
     }
     const combo = e.getAttribute('role') === 'combobox';
     // Greenhouse labels the resume and the cover letter both "Attach"; only the id tells them apart.
-    const name = type === 'file' ? `${label(e)} ${e.id} ${e.name}`.trim() : label(e);
+    const name = type === 'file' ? `${label(e)} ${e.id} ${e.name}`.trim() : asks(e).slice(0, 300) || label(e);
     out.push({id, type: combo ? 'combobox' : type, label: name,
-      required: e.required || e.getAttribute('aria-required') === 'true' || /\*\s*$/.test(name),
-      options: type === 'select' ? [...e.options].map(text).filter(Boolean).slice(0, 80) : [],
+      required: e.required || e.getAttribute('aria-required') === 'true' || /[*\u2731]\s*$/.test(name),
+      options: type === 'select' ? [...e.options].filter(o => o.value).map(text).filter(Boolean) : [],
       value: type === 'checkbox' ? (e.checked ? 'yes' : '') : type === 'file' ? (e.files[0] ? e.files[0].name : '')
         : type === 'select' ? (e.value ? text(e.selectedOptions[0]) : '')
         : combo ? (e.value || [...(e.closest('[class*=control]') || e).querySelectorAll('[class*=single-value], [class*=multi-value__label]')].map(text).join(', ')) : e.value});
@@ -110,7 +118,10 @@ def load(page, path: str, api: str, seconds: int = 30) -> dict:
         page.goto(BASE + path, wait_until="commit", timeout=30000)
         for _ in range(seconds * 2):
             if box:
-                return box[-1].json()
+                try:
+                    return box[-1].json()
+                except Exception:           # it belonged to the page we just left: wait for the new one
+                    box.clear()
             if "/login" in page.url:
                 raise ApplyError("ElevateU is signed out in HoloDesk's Chrome. Sign in there once, then try again.")
             page.wait_for_timeout(500)
@@ -165,6 +176,9 @@ def fill_one(frame, field: dict, value: str) -> None:
     elif field["type"] == "radio":
         wanted = field["ids"][[o.lower() for o in field["options"]].index(value.lower())]
         frame.locator(f"[data-hd='{wanted}']").check(timeout=5000, force=True)
+    elif field["type"] == "checkboxes":
+        for option in value.split("; "):
+            frame.locator(f"[data-hd='{field['ids'][field['options'].index(option)]}']").check(timeout=5000, force=True)
     elif field["type"] == "checkbox":
         if value.lower() in ("yes", "true"):
             at.check(timeout=5000, force=True)
@@ -186,6 +200,20 @@ def fill_one(frame, field: dict, value: str) -> None:
             frame.page.keyboard.press("Escape")
     else:
         at.fill(value, timeout=5000)
+        found = frame.locator(".dropdown-results > *")      # Lever's location box only counts a picked place
+        if at.evaluate("e => !!e.closest('.application-question')?.querySelector('.dropdown-container')"):
+            for turn in range(24):                  # it sometimes ignores the first try, and text that appears all at once
+                if turn % 8 == 0:
+                    at.fill("", timeout=5000)
+                    at.press_sequentially(value, delay=40)
+                frame.page.wait_for_timeout(500)
+                if texts := [" ".join(t.split()).lower() for t in found.all_inner_texts()]:
+                    break
+            same = [i for i, t in enumerate(texts) if t.startswith(value.lower())]
+            if same:
+                found.nth(same[0]).click(timeout=5000)
+            else:
+                at.fill("", timeout=5000)
 
 
 def attached(frame) -> bool:
@@ -321,13 +349,23 @@ class JobApply:
             raise error
         return got["value"]
 
+    def _in_tab(self, fn, seconds: int = 60):
+        """The same in a tab of its own, closed afterwards: your tab stays where it was."""
+        def job(page):
+            tab = page.context.new_page()
+            try:
+                return fn(tab)
+            finally:
+                tab.close()
+        return self._on_page(job, seconds)
+
     def _jobs(self, chat_id: int, role: str) -> None:
         if role:
             # The page also runs a search of its own from the profile, so the role must be in the answer's address.
             asked = "role=" + quote_plus(role)
-            found = self._on_page(lambda p: load(p, "/job?" + asked, f"/jobs/search?{asked}&", 80), 120)["jobs"]
+            found = self._in_tab(lambda p: load(p, "/job?" + asked, f"/jobs/search?{asked}&", 80), 120)["jobs"]
         else:
-            found = self._on_page(lambda p: load(p, "/job", "/jobs/feed"))["jobs"]
+            found = self._in_tab(lambda p: load(p, "/job", "/jobs/feed"))["jobs"]
         # Stable sort: ElevateU's ranking holds within each half.
         self.jobs = sorted(found, key=lambda j: j.get("autofill") == "blocked")[:8]
         if not self.jobs:
@@ -347,7 +385,7 @@ class JobApply:
 
     def _fill_form(self, chat_id: int, picked: dict) -> None:
         job_id = str(picked["id"])
-        work = self._on_page(lambda p: load(p, f"/job/{job_id}", "/workspace"))
+        work = self._in_tab(lambda p: load(p, f"/job/{job_id}", "/workspace"))
         job = {**picked, "id": job_id, "apply_url": work["job"].get("apply_url"),
                "description": (work["job"].get("description") or picked.get("description") or "")[:7000]}
         old = self.store.find(job)
@@ -386,8 +424,16 @@ class JobApply:
                 self.bank.learn_from_elevateu(load(page, "/job/application-profile", "/ats/answers").get("answers"))
             except ApplyError:
                 logger.info("ElevateU's saved answers did not load")
-            return {k: v for k, v in saved.items() if v not in (None, "", [], {}) and not k.endswith(("_id", "_at"))}
-        facts = {**self._on_page(facts_of, 120), "cover_letter": papers["letter_text"]}
+            # True and False would match no "Yes" or "No" on a form.
+            return {k: ("Yes" if v else "No") if isinstance(v, bool) else v for k, v in saved.items()
+                    if v not in (None, "", [], {}) and not k.endswith(("_id", "_at"))}
+        me = kit.master()
+        facts = {"school": me["school"], "graduation": me["graduates"], "education": me["education"], "today": f"{date.today():%m/%d/%Y}",
+                 **self._in_tab(facts_of, 120), "cover_letter": papers["letter_text"]}
+        facts.setdefault("full_name", " ".join(filter(None, (facts.get("legal_first_name"), facts.get("legal_last_name")))) or me["name"])
+        # With the state: "Denton" alone is also a town in England.
+        facts.setdefault("location", next((c for c in me.get("contact", ()) if facts.get("city") and c.startswith(facts["city"] + ",")),
+                                          ", ".join(filter(None, (facts.get("city"), facts.get("state"))))))
         known = choose(self.engine.backend, self.bank, fields, facts, job)
         if self.engine.policy.halted:
             raise ApplyError("Stopped.")
@@ -395,6 +441,11 @@ class JobApply:
         def fill_in(page):
             frame = form_frame(self._form)
             fill(frame, fields, known, Path(papers["resume"]), Path(papers["letter"]))
+            # Some fields only appear after an answer, and an uploaded resume can clear others.
+            late = scan(frame)
+            fill(frame, [f for f in late if f["type"] != "file"], {
+                f["id"]: v for f in late if not f["value"] and (v := self.bank.recall(f, job["company"]) or plain(f, facts, job))},
+                Path(papers["resume"]), Path(papers["letter"]))
             left = [f for f in scan(frame) if f["required"] and not f["value"] and f["type"] != "file"]
             for f in left:
                 if f["type"] == "combobox" and not f.get("options"):
@@ -408,7 +459,7 @@ class JobApply:
     def _save_to_elevateu(self, answers: list[dict]) -> bool:
         """Into the user's ElevateU profile, through its own page: the page's
         request is repeated with the answers, so the login never leaves it."""
-        answers = [a for a in answers if not CONSENT.search(a["label"])]
+        answers = [{**a, "options": list(a["options"])[:80]} for a in answers if not CONSENT.search(a["label"])]
         if not answers:
             return True
 
@@ -445,7 +496,7 @@ class JobApply:
         lacking = missing(fields)
         self._photo(chat_id, str(picture), f"{job['title']} at {job['company']}")
         self._send(chat_id, "Nothing has been sent yet.\n\n" + "\n".join(
-            f"{'🔒' if kind(f['label']) else '•'} {f['label'][:60]}: {f['value'][:80]}"
+            f"{'🔒' if kind(f['label']) else '•'} {f['label'][:60]}: {f['value'][:600]}"
             for f in sorted(fields, key=lambda f: not kind(f["label"])) if f["value"]) + (
             "\n\n❗ Required but empty:\n" + "\n".join(f"• {m}" for m in lacking)
             + "\nFill these on the laptop, then tap submit: I'll show you the form again first." if lacking else "")
@@ -510,7 +561,7 @@ class JobApply:
         self.tasks.settle(key)
         self.store.applied(job)
         self._close_form()
-        tracked = self._on_page(lambda p: mark_applied(p, job["id"]), 90)
+        tracked = self._in_tab(lambda p: mark_applied(p, job["id"]), 90)
         self._send(chat_id, f"✅ Submitted: {job['title']} at {job['company']}. " + (
             "The ElevateU tracker says Applied." if tracked else "But the ElevateU tracker did not update; mark it there.")
             + " I'll remind you to follow up in 7 days.")

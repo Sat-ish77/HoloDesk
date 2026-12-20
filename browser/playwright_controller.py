@@ -86,6 +86,46 @@ def _debug_port_open(port: int) -> bool:
         return False
 
 
+# HoloDesk opens and closes these itself; one left behind by a crash kept every
+# later connection waiting, even while it still answered a ping.
+_OWN_PAGES = re.compile(r"linkedin\.com/search/results/people")
+
+
+def _frozen_tabs(port: int) -> list[str]:
+    """One stuck tab blocks the whole connection. Closes HoloDesk's own leftovers
+    and returns the addresses of your tabs that stopped answering."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import websocket
+
+    def frozen(tab) -> bool:
+        try:
+            ws = websocket.create_connection(tab["webSocketDebuggerUrl"], timeout=4, suppress_origin=True)
+            try:
+                ws.send('{"id": 1, "method": "Runtime.evaluate", "params": {"expression": "1"}}')
+                ws.recv()
+            finally:
+                ws.close()
+        except websocket.WebSocketTimeoutException:
+            return True
+        except Exception:
+            pass
+        return False
+
+    tabs = [t for t in requests.get(f"http://127.0.0.1:{port}/json", timeout=5).json() if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    if not tabs:
+        return []
+    with ThreadPoolExecutor(8) as pool:
+        stuck = [t for t, dead in zip(tabs, pool.map(frozen, tabs)) if dead]
+    yours = []
+    for tab in tabs:
+        if _OWN_PAGES.search(tab["url"]) or tab in stuck and "elevateuapp.org/job" in tab["url"]:
+            requests.get(f"http://127.0.0.1:{port}/json/close/{tab['id']}", timeout=5)
+        elif tab in stuck:
+            yours.append(tab["url"].split("?")[0][:80])
+    return yours
+
+
 def _launch_automation_chrome(port: int) -> dict[str, Any]:
     exe = _find_chrome_executable()
     if not exe:
@@ -180,6 +220,9 @@ class PlaywrightController:
                     launch = _launch_automation_chrome(port)
                     if not launch["success"]:
                         return {"success": False, "page": None, "error": launch["error"]}
+                elif frozen := _frozen_tabs(port):
+                    return {"success": False, "page": None, "error": "A tab in HoloDesk's Chrome is frozen and blocks the rest. Close it, then try again: "
+                            + ", ".join(frozen)}
                 page = self._attach(port)
             if url:
                 page.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -191,7 +234,7 @@ class PlaywrightController:
         if self._playwright is None:
             self._playwright = playwright_api.sync_playwright().start()
         if self._browser is None or not self._browser.is_connected():
-            self._browser = self._playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+            self._browser = self._playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=15000)
         else:
             # is_connected() stays True for a while after Chrome is killed, and the
             # old tab then fails on first use. Ask the browser itself; a dead one

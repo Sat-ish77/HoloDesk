@@ -71,10 +71,10 @@ class JobAgent(JobApply):
     def _hunt(self, chat_id: int, _: str) -> str:
         day = date.today().toordinal()
         rows = list(self._step("ElevateU's ranked jobs", lambda: [
-            slim(j) for j in self._on_page(lambda p: load(p, "/job", "/jobs/feed"))["jobs"]]))
+            slim(j) for j in self._in_tab(lambda p: load(p, "/job", "/jobs/feed"))["jobs"]]))
         for role in (TARGETS[(day + i) % len(TARGETS)] for i in range(SEARCHES)):
             asked = "role=" + quote_plus(role)
-            rows += self._step(f"searching {role}", lambda asked=asked: [slim(j) for j in self._on_page(
+            rows += self._step(f"searching {role}", lambda asked=asked: [slim(j) for j in self._in_tab(
                 lambda p: load(p, "/job?" + asked, f"/jobs/search?{asked}&", 80), 120)["jobs"]])
         fresh, out = {}, Counter()
         for job in rows:
@@ -110,13 +110,13 @@ class JobAgent(JobApply):
                 + (f"\nNot read yet: {len(fresh) - READS}." if len(fresh) > READS else ""))
 
     def _read(self, job: dict) -> dict:
-        work = self._on_page(lambda p: load(p, f"/job/{job['id']}", "/workspace"))
+        work = self._in_tab(lambda p: load(p, f"/job/{job['id']}", "/workspace"))
         return {**job, **slim(work["job"]), "description": (work["job"].get("description") or "")[:7000],
                 "applied": applied(work.get("application") or {})}
 
     def _people(self, job: dict) -> list[dict]:
         try:
-            return people.find(self._on_page, self.store, job)
+            return people.find(self._in_tab, self.store, job)
         except Exception as e:              # a card without people is still a card
             logger.info("no people for %s: %s", job["company"], e)
             return []

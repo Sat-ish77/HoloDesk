@@ -26,6 +26,7 @@ ELEVATE = """<button onclick="fetch('/prep')">Prepare application</button><butto
 def rig(chromium, tmp_path, monkeypatch):
     monkeypatch.setattr("remote.job_apply.OUT", tmp_path)
     monkeypatch.setattr("jobs.kit.OUT", tmp_path)
+    monkeypatch.setattr("jobs.kit.master", lambda: {"school": "State University", "graduates": "December 2026", "education": [], "name": "Sam Lee"})
     for name in ("resume.pdf", "cover_letter.pdf"):
         (tmp_path / name).write_bytes(b"%PDF-1.7")
     monkeypatch.setattr("jobs.kit.build", lambda *a, **k: {"resume": str(tmp_path / "resume.pdf"), "letter": str(tmp_path / "cover_letter.pdf"),
@@ -164,3 +165,31 @@ def test_an_unclear_submit_is_never_pressed_again_until_you_say_so(rig):
     assert "could not tell" in sent[-1] and not flow._form.evaluate("window.sent")
     flow.handle(1, "/reopen_1")
     assert "/go_1" in sent[-1]
+
+
+LEVER = """<form><ul>
+<li class="application-question"><label><div class="application-label">Full name<span>✱</span></div><div><input name=name required></div></label></li>
+<li class="application-question"><label><div class="application-label">Current location <span>✱</span></div><div><input name=location required
+  oninput="document.querySelector('.dropdown-results').innerHTML = '<div onclick=\\'this.closest(`li`).querySelector(`input`).value = this.innerText\\'>Denton, TX, USA</div>'">
+  <div class="dropdown-container"><div class="dropdown-results"></div><div>No location found</div></div></div></label></li>
+<li class="application-question"><div class="application-label"><div class="text">Languages (all that apply)<span>✱</span></div></div>
+  <label><input type=checkbox name="cards[a][field0]" value=e><span>English (ENG)</span></label><label><input type=checkbox name="cards[a][field0]" value=n><span>Nepali</span></label></li>
+<li class="application-question"><div class="application-label"><div class="text">Will you require sponsorship?<span>✱</span></div></div>
+  <label><input type=radio name="cards[b][field0]" required><span>Yes</span></label><label><input type=radio name="cards[b][field0]"><span>No</span></label></li>
+<li class="application-question"><div class="application-label">Other preferred location(s)</div><textarea name=other></textarea></li>
+</ul></form>"""
+
+
+def test_lever_forms_are_read_as_questions_not_as_single_boxes(chromium):
+    from remote.job_apply import fill_one, scan
+    page = chromium.new_page()
+    page.set_content(LEVER)
+    page = page.main_frame
+    fields = scan(page)
+    assert [(f["type"], f["label"], f["required"], f["options"]) for f in fields] == [
+        ("text", "Full name✱", True, []), ("text", "Current location ✱", True, []),
+        ("checkboxes", "Languages (all that apply)✱", True, ["English (ENG)", "Nepali"]), ("radio", "Will you require sponsorship?✱", True, ["Yes", "No"]),
+        ("textarea", "Other preferred location(s)", False, [])]
+    for field, value in zip(fields, ("Sam Lee", "Denton", "English (ENG); Nepali", "Yes", "Anywhere")):
+        fill_one(page, field, value)
+    assert [f["value"] for f in scan(page)] == ["Sam Lee", "Denton, TX, USA", "English (ENG); Nepali", "Yes", "Anywhere"]

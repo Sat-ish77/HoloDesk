@@ -37,7 +37,8 @@ def read_people(rows: list[dict], role: str, company: str, school: str) -> list[
         seen.add(name)
         lines = [line for line in row["lines"][1:] if "mutual connection" not in line]
         about = next((line for line in lines if re.search(rf"\b{re.escape(firm)}\b", line.lower())), "")
-        if not about or role == "alumni" and not any(s.lower() in " ".join(lines).lower() for s in (school, "UNT", "North Texas")):
+        if not about or role == "alumni" and not re.search(
+                rf"\b({re.escape(school)}|UNT|University of North Texas)\b", " ".join(lines), re.I):
             continue
         out.append({"role": role, "name": name, "about": about[:120], "url": row["url"]})
     return out[:2]

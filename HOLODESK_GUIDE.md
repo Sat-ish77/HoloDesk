@@ -108,6 +108,10 @@ If a form asks something new, you get all the questions in one message. Reply "1
 
 Messages to recruiters are drafts. You send them yourself, then tap `/sent_N`.
 
+## HoloDesk or ElevateU's Auto Apply?
+
+Use HoloDesk and keep ElevateU's Auto Apply **paused**. Both can fill forms, and running both could work on the same job. HoloDesk uses your ElevateU job list, profile and saved answers, but builds the resume from your real one. You don't need to connect the extension.
+
 ## What it does by itself
 
 | When | What |
@@ -147,13 +151,15 @@ At a limit it stops and tells you. Simple commands keep working.
 | Coming back after a crash | Tested, about 15 seconds |
 | Voice notes | Tested with a computer-made voice, not yours |
 | Job filters | Tested on 598 real job posts |
+| A whole `/hunt` on the real ElevateU | Tested: 54 jobs read, 3 cards, about 3 minutes and 8 cents |
+| Filling a real form (Palantir) up to the preview | Tested, not submitted |
 | Resume and letter | Tested with the real AI, about 2 cents each job |
 | Finding people on LinkedIn | Tested, reading only |
 | Night coding | Tested with one small real task |
 
 ## What does not work, or is not proven
 
-- **A whole `/hunt` on the real ElevateU:** not tested. It is signed out in HoloDesk's Chrome. Sign in there once.
+- **Pressing Submit on a real company's form:** never tested, on purpose. Check the first one closely.
 - **Resume layout 1 (your MTX resume):** missing. Save it as `data\resume\master.pdf`. Layouts 2 and 3 work.
 - **Resumes from ElevateU can be made up,** so HoloDesk makes its own from your real one.
 - **The hand mouse:** tested with made-up hand positions only, not a camera.

@@ -392,7 +392,7 @@ def connected_controller(monkeypatch, browsers):
     monkeypatch.setattr(pw, "_launch_automation_chrome", lambda port: launches.append(port) or {"success": True, "error": None})
 
     class Chromium:
-        def connect_over_cdp(self, url):
+        def connect_over_cdp(self, url, timeout=None):
             return browsers.pop(0)
 
     class Driver:
@@ -505,3 +505,22 @@ def test_controller_notices_a_killed_chrome_that_still_looks_connected(monkeypat
     first.dead = True
     got = controller.ensure_page()
     assert got["success"] and got["page"] is new
+
+
+def test_a_leftover_search_tab_is_closed_and_a_frozen_tab_of_yours_is_only_named(monkeypatch):
+    import websocket
+    from types import SimpleNamespace as NS
+    from browser import playwright_controller as pw
+    asked = []
+    tabs = [{"type": "page", "id": i, "url": u, "webSocketDebuggerUrl": i} for i, u in (
+        ("a", "https://www.linkedin.com/search/results/people/?keywords=x"), ("b", "https://mail.test/inbox?secret=1"), ("c", "https://ok.test/"))]
+    monkeypatch.setattr(pw.requests, "get", lambda url, timeout: asked.append(url) or NS(json=lambda: list(tabs)))
+
+    def connect(address, **_):
+        def recv():
+            if address == "b":
+                raise websocket.WebSocketTimeoutException("no answer")
+        return NS(send=lambda text: None, recv=recv, close=lambda: None)
+    monkeypatch.setattr(websocket, "create_connection", connect)
+    assert pw._frozen_tabs(9) == ["https://mail.test/inbox"]
+    assert [u for u in asked if "/close/" in u] == ["http://127.0.0.1:9/json/close/a"]

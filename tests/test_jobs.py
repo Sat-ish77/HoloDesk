@@ -126,9 +126,10 @@ def test_one_reply_answers_many_questions():
 
 def test_people_are_real_matches_and_drafts_fit_linkedin():
     rows = [{"url": "https://l/in/a", "lines": ["Ana Li", "• 2nd", "Recruiter at Acme"]}, {"url": "https://l/in/friend", "lines": ["Ana Li", "• 2nd", "Recruiter at Acme", "Sam Roe is a mutual connection"]},
+            {"url": "https://l/in/v", "lines": ["Vi Roy", "• 2nd", "Acme | Other College | Volunteer"]},
             {"url": "https://l/in/d", "lines": ["Di Ng", "• 2nd", "Recruiter", "Acme Person is a mutual connection"]},
             {"url": "https://l/in/b", "lines": ["LinkedIn Member", "Acme"]}, {"url": "https://l/in/c", "lines": ["Bo Ek", "Recruiter at Other"]}]
-    found = people.read_people(rows, "recruiter", "Acme", "State University")
+    found = people.read_people([r for r in rows if r["url"] != "https://l/in/v"], "recruiter", "Acme", "State University")
     assert [(p["name"], p["about"], p["url"]) for p in found] == [("Ana Li", "Recruiter at Acme", "https://l/in/a")]
     assert people.read_people(rows, "alumni", "Acme", "State University") == []       # nothing says they went there
     for role in ("recruiter", "alumni", "hiring manager"):
@@ -198,3 +199,22 @@ def test_the_cards_page_only_obeys_its_own_buttons(tmp_path):
     with pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(other)
     server.shutdown()
+
+
+def test_one_question_can_have_many_answers_and_a_wrong_choice_is_not_saved():
+    cities, races = ["New York, NY", "Denver, CO", "Seattle, WA"], ["Asian", "East Asian", "White"]
+    assert answers.fit("new york, ny and denver, co", cities, True) == "New York, NY; Denver, CO"
+    assert answers.fit("Seattle", cities, True) == "Seattle, WA" and answers.fit("East Asian", races, True) == "East Asian"
+    assert answers.fit("Paris", cities, True) == ""
+    assert answers.read_reply("1 paris\n2 yes", [{"label": "a", "options": cities, "many": True}, {"label": "b", "options": ["Yes", "No"]}]) == {1: "Yes"}
+
+
+def test_plain_facts_never_wait_for_the_model():
+    engine, _, _ = make_engine([say("{}")])
+    fields = [field(1, "Full name✱"), field(2, "Date"), field(3, "Current location ✱"), field(4, "Why us?"),
+              field(5, "Are you legally authorized to work in the country for which you are applying?", ["Yes", "No"])]
+    facts = {"full_name": "Sam Lee", "today": "12/19/2026", "location": "Denton", "authorized_to_work_us": "Yes"}
+    bank = answers.Answers(Store(":memory:"))
+    assert answers.choose(engine.backend, bank, fields, facts, {"company": "A", "location": "Seattle, WA"}) == {
+        "1": "Sam Lee", "2": "12/19/2026", "3": "Denton", "5": "Yes"}
+    assert answers.plain(fields[4], facts, {"location": "Toronto, Ontario"}) == ""
