@@ -1,0 +1,109 @@
+# HoloDesk guide
+
+How to use it today. "Tested" means it was run for real on the laptop. "Not tested" means the code is there, but nobody has checked it in front of the camera or microphone lately.
+
+HoloDesk has two halves. You can run either one, or both.
+
+| | What it is | Starts |
+|---|---|---|
+| **Background helper** | No window. Listens to Telegram, runs tasks, watches the laptop | By itself when you sign in to Windows |
+| **Desktop app** | See-through window with microphone, camera and spoken replies | When you start it |
+
+## Start and stop
+
+Start the desktop app:
+
+```powershell
+cd C:\Users\Dipendra\Desktop\holodesk-main; python app\main.py
+```
+
+Close it with **Esc** (click its window first).
+
+Restart the background helper:
+
+```powershell
+Stop-ScheduledTask 'HoloDesk Daemon'; Start-ScheduledTask 'HoloDesk Daemon'
+```
+
+Turn it off until you next sign in:
+
+```powershell
+Stop-ScheduledTask 'HoloDesk Daemon'
+```
+
+## Voice (desktop app)
+
+1. Press **Space**, show a **peace sign**, or say **"hey desk"**.
+2. Say what you want, in English or Nepali.
+3. It keeps listening after each answer, so you don't need to wake it again.
+
+- **Chain commands** with "and then" or "after that": "open Notepad and then search for MCP".
+- **End the conversation:** "that's all", "stop listening", "go to sleep", "goodbye", "pugyo".
+- **Stop it while it talks or works:** show an open palm. It does not hear you while it is speaking.
+
+## Gestures (desktop app, needs the camera)
+
+| Gesture | What it does |
+|---|---|
+| Peace sign | Starts listening |
+| Open palm | Stops scrolling, speech and the running task |
+| Thumbs up / thumbs down | Scrolls up / down until you show a palm |
+| Point | Moves a dot inside the HoloDesk window, **not** your mouse |
+| Pinch | Drags the card in the HoloDesk window, **not** other apps |
+
+There is no click, swipe or volume gesture yet.
+
+## Things to say or type
+
+These run at once, with no AI call:
+
+- "open ChatGPT" (or Chrome, Notepad, Claude, Codex, any Start menu app)
+- "scroll down", "volume up", "mute", "next tab", "go back", "refresh", "new tab"
+- "take a screenshot"
+- "what's using my RAM", "free up memory" (asks before closing anything)
+
+Anything else goes to the AI: "email Asha that I'm running late", "remind me at 6 to call home", "what's on my screen".
+
+## Telegram
+
+Send text or a voice note to your bot. Only your account is obeyed.
+
+| Command | What it does |
+|---|---|
+| `/status` | Laptop health |
+| `/screenshot` | Picture of the screen |
+| `/ram` | What uses memory, and what is safe to close |
+| `/stop` | Refuse every action until `/resume` |
+| `/resume` | Work again |
+| `/log` | The last actions it ran |
+| `/jobs` or `/jobs data analyst` | Ranked jobs from ElevateU |
+| `/apply_1` | Fills that job's form and shows you a picture |
+| `/submit_N` / `/skip_N` | Send that exact form, or drop it |
+| `/claude`, `/codex` | Run a coding task in one of your repos |
+| `/help` | The full list |
+
+## When it asks first
+
+- **No question:** opening apps, looking things up, status, screenshots, searching.
+- **One plain question per task:** deleting, sending, closing programs, publishing, installing.
+- **Always your tap:** submitting a job application.
+
+## What works today
+
+| | Status |
+|---|---|
+| Opening apps, status, screenshot, RAM check | Tested |
+| `/claude` and `/codex` coding tasks | Tested |
+| Job search and form filling, stopping before submit | Tested |
+| Reminders, Gmail and Calendar alerts | Tested |
+| Coming back after a crash | Tested, about 15 seconds |
+| Voice notes | Tested with a computer-made voice, not yours |
+
+## What does not work, or is not proven
+
+- **Resumes from ElevateU can be made up.** One said "CANDIDATE NAME" and listed jobs that never happened. HoloDesk now refuses a resume like that.
+- **"hey holo" does nothing.** The app only knows "hey desk".
+- **Voice and gestures in a real room:** not tested since the last changes.
+- **Coming back after a full reboot:** not tested. Windows must sign in by itself, or you sign in first.
+- **Phone calls (Twilio):** not set up.
+- **While the laptop sleeps or has no Wi-Fi,** it cannot answer you.

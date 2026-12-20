@@ -28,6 +28,9 @@ BASE = "https://www.elevateuapp.org"
 OUT = Path(__file__).resolve().parent.parent / "data" / "applications"
 PREVIEW_VALID_SEC = 1800
 RESUME = "resume.pdf"
+# ElevateU once tailored a resume for "CANDIDATE NAME" who had worked at "Company Name".
+PLACEHOLDER = re.compile(r"candidate name|company name|your name|job title|university name|city, state|lorem ipsum|"
+                         r"\|\s*(?:phone|location|email|linkedin|github|website)\s*(?:\||$)", re.I | re.M)
 _numbers = itertools.count(int(time.time()) % 90000 + 10000)      # as in code_bridge: an old tap must not match
 
 _SUBMIT = re.compile(r"^\s*(submit|submit (my |your )?application|send application|apply|apply now)\s*$", re.I)
@@ -171,6 +174,12 @@ def fill_one(frame, field: dict, value: str) -> None:
             frame.page.keyboard.press("Escape")
     else:
         at.fill(value, timeout=5000)
+
+
+def pdf_text(pdf: bytes) -> str:
+    import fitz
+    with fitz.open(stream=pdf, filetype="pdf") as doc:
+        return "\n".join(page.get_text() for page in doc)
 
 
 def attached(frame) -> bool:
@@ -328,6 +337,7 @@ class JobApply:
         job = {"id": job_id, "title": picked.get("title"), "company": picked.get("company")}
 
         # The form first: no point spending a tailored resume on a page nobody can fill.
+        self.ready = None                       # its form is about to be closed
         def open_form(page):
             if self._form is not None and not self._form.is_closed():
                 self._form.close()
@@ -375,6 +385,8 @@ class JobApply:
             pdf = got.value.body()
             if not pdf.startswith(b"%PDF"):
                 raise ApplyError("ElevateU did not give me a usable resume PDF. Try /apply again in a minute.")
+            if bad := PLACEHOLDER.search(pdf_text(pdf)):
+                raise ApplyError(f"ElevateU's tailored resume has made-up filler in it (\"{bad[0].strip(' |')}\"), so I did not use it.")
             (folder / RESUME).write_bytes(pdf)
             saved = load(page, "/job/application-profile", "/ats/profile").get("profile") or {}
             return {k: v for k, v in saved.items() if v not in (None, "", [], {}) and not k.endswith(("_id", "_at"))}

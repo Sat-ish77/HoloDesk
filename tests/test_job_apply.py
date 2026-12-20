@@ -21,6 +21,13 @@ ELEVATE = """<button onclick="fetch('/prep')">Prepare application</button><butto
 <script>const p = location.pathname; if (location.search) fetch('/api/jobs/search?role=Data+Engineer&x=1').then(() => fetch('/api/jobs/search' + location.search + '&x=1')); fetch(p === '/job' ? '/api/jobs/feed' : p.includes('profile') ? '/api/ats/profile' : '/api/jobs/7/workspace')</script>"""
 
 
+def pdf_of(text):
+    import fitz
+    with fitz.open() as doc:
+        doc.new_page().insert_text((50, 50), text)
+        return doc.tobytes()
+
+
 @pytest.fixture
 def rig(chromium, tmp_path, monkeypatch):
     monkeypatch.setattr("remote.job_apply.OUT", tmp_path)
@@ -30,12 +37,12 @@ def rig(chromium, tmp_path, monkeypatch):
     def elevate(route):
         path = route.request.url.split(".org")[-1]
         if path.endswith("resume.pdf"):
-            return route.fulfill(content_type="application/pdf", body=draft.get("pdf", "%PDF-1.7 my resume"))
+            return route.fulfill(content_type="application/pdf", body=draft.get("pdf", pdf_of("Asha Rai | Texas | BS Computer Science")))
         if path == "/mark":
             draft["status"] = "submitted"
         data = ({"jobs": [{"id": 7, "title": "Data Analyst", "company": "Acme", "overall_score": 91, "autofill": "blocked"}, *([{"id": 8, "title": "Found", "company": "B", "autofill": "supported"}] if "role=data+analyst" in path else [])]} if "feed" in path or "search" in path
                 else {"profile": {"legal_first_name": "Sam", "email": "sam@x.com", "user_id": "u"}} if "/api/ats" in path
-                else {"job": {"apply_url": "https://acme.test/apply"}, "application": draft} if "/api/" in path else None)
+                else {"job": {"apply_url": "https://acme.test/apply"}, "application": {k: v for k, v in draft.items() if k != "pdf"}} if "/api/" in path else None)
         route.fulfill(json=data) if data else route.fulfill(content_type="text/html", body=ELEVATE)
     context.route("https://www.elevateuapp.org/**", elevate)
     context.route("https://acme.test/**", lambda r: r.fulfill(content_type="text/html", body=FORM))
@@ -128,6 +135,7 @@ def test_an_empty_resume_is_never_attached_and_a_lost_one_blocks_the_submit(rig)
     flow.handle(1, f"/submit_{number}")                          # changed: shown again
     flow.handle(1, f"/submit_{flow.ready['number']}")
     assert "Still empty: Resume file" in sent[-1] and not flow._form.evaluate("window.sent")
-    draft["pdf"] = ""
-    flow.handle(1, "/apply_1")
-    assert "usable resume PDF" in sent[-1]
+    for pdf, why in (("", "usable resume PDF"), (pdf_of("CANDIDATE NAME | PHONE | Intern, Company Name"), "made-up filler")):
+        draft["pdf"] = pdf
+        flow.handle(1, "/apply_1")
+        assert why in sent[-1] and not flow.ready
