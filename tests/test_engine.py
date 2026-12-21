@@ -195,10 +195,10 @@ def test_shelved_tools_are_off_the_menu_until_find_tool_brings_them_in():
 
 
 def test_learns_facts_from_json_reply():
-    engine, _, _ = make_engine([say('Sure: {"facts": [{"branch": "user", "fact": "The user studies at UNT."},'
+    engine, _, _ = make_engine([say('Sure: {"facts": [{"branch": "user", "fact": "The user studies at SU."},'
                                     ' {"branch": "bogus", "fact": ""}]}')])
     assert engine.learn_from("i study at unt by the way", "Noted.") == 1
-    assert engine.memory.facts("user")[0]["fact"] == "The user studies at UNT."
+    assert engine.memory.facts("user")[0]["fact"] == "The user studies at SU."
 
 
 def test_language_detection():
@@ -296,7 +296,7 @@ def test_a_confirmed_action_that_failed_can_be_retried_once_without_asking_again
 
 def test_short_spelled_runs_stay_upper_case():
     from brain.engine import _join_spelled
-    assert _join_spelled("I study at U-N-T") == "I study at UNT"
+    assert _join_spelled("I live in the U-S-A") == "I live in the USA"
 
 
 def test_unanswered_request_from_history_is_not_replayed():

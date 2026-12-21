@@ -14,7 +14,7 @@ from jobs import answers, desk, kit, people, pipeline
 from jobs.agent import JobAgent
 from jobs.store import Store, job_key
 
-ME = {"name": "Asha Rai", "contact": ["Austin, TX", "asha@x.com"], "school": "State University", "school_short": "SU", "graduates": "June 15, 2035", "opt_start": "January 1, 2099",
+ME = {"name": "Asha Rai", "contact": ["Austin, TX", "asha@x.com"], "school": "State University", "school_short": "SU", "school_nickname": "Blue Heron", "graduates": "June 15, 2035", "opt_start": "January 1, 2099",
       "headline": "recent graduate", "summary": "CS graduate who builds things.",
       "experience": [{"title": "Engineer, Acorn", "dates": "2026", "sub": "Austin", "bullets": ["Wrote docs.", "Built a RAG pipeline over 412 files with Z-9 forms."]}],
       "projects": [{"title": "Bird app", "dates": "2025", "sub": "Java", "bullets": ["Made an app."]}],
@@ -43,9 +43,9 @@ def mine(tmp_path, monkeypatch):
     ("Machine Learning Engineer", "You will fine-tune large models.", "trains"),
     ("Backend Engineer", "Java services. Java 17. Deep Java skill.", "mainly java"),
     ("Support Engineer", "Fluent in German is a must", "German"),
-    ("Software Engineer, New Grad", "Graduating between January 2027 and August 2027", "graduation"),
-    ("Software Engineer", "Must have graduated by June 2026", "graduation"),
-    ("[2027] Software Engineer", "For the class of 2027.", "graduation"),
+    ("Software Engineer, New Grad", "Graduating between January 2036 and August 2036", "graduation"),
+    ("Software Engineer", "Must have graduated by January 2035", "graduation"),
+    ("[2036] Software Engineer", "For the class of 2036.", "graduation"),
 ])
 def test_hard_filters_say_why(title, text, why):
     assert why.lower() in pipeline.hard_no({"title": title, "company": "X", "description": text}).lower()
@@ -53,8 +53,8 @@ def test_hard_filters_say_why(title, text, why):
 
 @pytest.mark.parametrize("title, text", [
     ("Applied AI Engineer", "Build RAG agents in Python. Bachelor's required, master's preferred. We sponsor visas."),
-    ("Software Engineer, New Grad", "Graduating between September 2026 and June 2027"),
-    ("Software Engineer", "Expected graduation by December 2026 or earlier. JavaScript, JavaScript, JavaScript."),
+    ("Software Engineer, New Grad", "Graduating between January 2035 and June 2036"),
+    ("Software Engineer", "Expected graduation by June 2035 or earlier. JavaScript, JavaScript, JavaScript."),
     ("Forward Deployed Engineer", "Work with customers. Evaluate fine-tuned models. Reports to the team lead."),
     ("Backend Engineer", "Open to US citizens and visa holders. Visa sponsorship is available."),
 ])
@@ -274,10 +274,10 @@ def test_plain_facts_never_wait_for_the_model():
     engine, _, _ = make_engine([say("{}")])
     fields = [field(1, "Full name✱"), field(2, "Date"), field(3, "Current location ✱"), field(4, "Why us?"),
               field(5, "Are you legally authorized to work in the country for which you are applying?", ["Yes", "No"])]
-    facts = {"full_name": "Sam Lee", "today": "12/19/2026", "location": "Denton", "authorized_to_work_us": "Yes"}
+    facts = {"full_name": "Sam Lee", "today": "12/19/2026", "location": "Austin", "authorized_to_work_us": "Yes"}
     bank = answers.Answers(Store(":memory:"))
     assert answers.choose(engine.backend, bank, fields, facts, {"company": "A", "location": "Seattle, WA"}) == {
-        "1": "Sam Lee", "2": "12/19/2026", "3": "Denton", "5": "Yes"}
+        "1": "Sam Lee", "2": "12/19/2026", "3": "Austin", "5": "Yes"}
     assert answers.plain(fields[4], facts, {"location": "Toronto, Ontario"}) == ""
 
 

@@ -119,7 +119,7 @@ def test_an_edit_makes_the_old_yes_worthless(desk):
     desk.handle(1, "/reword_1 Hi Ana, I applied at Acme — could we talk?")
     desk.handle(1, "/write_1_1")                                     # the old card
     assert desk.pressed == [] and "That card is old" in desk.said[-2][0] and "Hi Ana, I applied at Acme, could we talk?" in desk.said[-1][0]
-    desk.mind.script = [say(json.dumps({"note": "Hi Ana, as a fellow Mean Green grad with 9 years at Acme I want in."})), say(json.dumps({"note": NOTE.format("Ana")}))]
+    desk.mind.script = [say(json.dumps({"note": "Hi Ana, as a Blue Heron grad with 9 years at Acme I want in."})), say(json.dumps({"note": NOTE.format("Ana")}))]
     desk.handle(1, "/reword_1 warmer")
     assert "stay with the facts" in desk.said[-1][0]
     desk.handle(1, "/reword_1 warmer")

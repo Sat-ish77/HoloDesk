@@ -111,14 +111,14 @@ def find(on_page, store: Store, job: dict) -> list[dict]:
 
 
 def school_line(text: str, school: str) -> str:
-    """'University of North Texas, BS Computer Science' from an education section."""
+    """'State University, BS Computer Science' from an education section."""
     lines = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
     at = next((i for i, line in enumerate(lines) if _school(school).search(line) and len(line) < 90), None)
     return "" if at is None else ", ".join(lines[at:at + 2])[:120]
 
 
 def _school(school: str):
-    return re.compile(rf"\b({re.escape(school)}|UNT|University of North Texas)\b", re.I)
+    return re.compile(rf"\b({re.escape(school)}|{re.escape(master()['school_short'])})\b", re.I)
 
 
 def draft(me: dict, job: dict, person: dict) -> str:
@@ -149,7 +149,7 @@ def check_note(note: str, me: dict, job: dict, person: dict) -> str:
     if re.search(r"https?://|www\.|[\[\]{}]", note):
         return "it has a link or a blank"
     if not person.get("school") and re.search(
-            rf"\bfellow\b|\balum|same (school|university|college)|mean green|\b(also|too)\b[^.]*\b({re.escape(me['school'])}|{re.escape(me['school_short'])})\b", note, re.I):
+            rf"\bfellow\b|\balum|same (school|university|college)|{re.escape(me.get('school_nickname') or 'our school')}|\b(also|too)\b[^.]*\b({re.escape(me['school'])}|{re.escape(me['school_short'])})\b", note, re.I):
         return "it claims a shared school without proof"
     if job.get("state") != "applied" and re.search(r"\bI('ve| have)?( just| recently)? applied\b", note, re.I):
         return "it says you applied"

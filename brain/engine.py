@@ -43,7 +43,7 @@ _SPELLED = re.compile(r"\b[A-Za-z](?:-[A-Za-z]){2,}\b")
 def _join_spelled(text: str) -> str:
     def join(m):
         word = m.group(0).replace("-", "")
-        return word.upper() if len(word) <= 4 else word.capitalize()     # U-N-T stays UNT
+        return word.upper() if len(word) <= 4 else word.capitalize()     # U-S-A stays USA
     return _SPELLED.sub(join, text)
 
 # ponytail: English-only claim check; Nepali claims ("खोलियो") pass unchecked until it matters.

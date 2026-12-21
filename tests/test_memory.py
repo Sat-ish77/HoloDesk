@@ -5,9 +5,9 @@ def test_facts_dedupe_and_update():
     m = MemoryStore(":memory:")
     assert m.add_fact("user", "The user lives in Texas.")["saved"]
     assert not m.add_fact("user", "the user lives in texas")["saved"]          # same fact
-    updated = m.add_fact("user", "The user lives in Denton, Texas.")           # richer restatement
+    updated = m.add_fact("user", "The user lives in Austin, Texas.")           # richer restatement
     assert updated.get("updated") and len(m.facts("user")) == 1
-    assert "Denton" in m.facts("user")[0]["fact"]
+    assert "Austin" in m.facts("user")[0]["fact"]
 
 
 def test_unknown_branch_defaults_to_user():

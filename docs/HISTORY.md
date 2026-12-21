@@ -10,7 +10,7 @@ the console (`YOU:` = what speech-to-text heard, `TOOL:` = a tool actually calle
 
 ## 1. The user, the goal, the machine
 
-**User:** Satish ("Sat") Wagle, UNT CS senior graduating Dec 2026, job-seeking; HoloDesk is a
+**User:** the author, a job-seeking student; HoloDesk is a
 portfolio project. Speaks English and Nepali (often mixed, Romanized). Wants to be treated as the
 boss: "obey me like a manager", honest results, numbers, no pretending.
 
@@ -44,7 +44,7 @@ it), always-on laptop, task "recipes" that are learned once and replayed.
 **`.env` (names only; values are local):** `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `HOLODESK_LLM_BASE_URL=https://api.openai.com/v1`, `HOLODESK_LLM_API_KEY=${OPENAI_API_KEY}`,
 `HOLODESK_CHAT_MODEL=gpt-5.5`, `HOLODESK_FAST_MODEL=gpt-5.4-mini`, `HOLODESK_BROWSER_AUTOMATION_ENABLED=1`,
-`HOLODESK_STT_NAMES=Kapil Sharma, Smarika Koirala`, `HOLODESK_USER_NAME=Satish Wagle`,
+`HOLODESK_STT_NAMES=<names>`, `HOLODESK_USER_NAME=<name>`,
 `HOLODESK_WAKE_WORD_ENABLED=1` (phrase `hey holo`, but code listens for "hey desk"), plus older keys.
 Writer model `HOLODESK_WRITER_MODEL` defaults to `gpt-5.5`. Computer use: `HOLODESK_COMPUTER_MODEL`
 defaults to `claude-opus-5-5`. Quiet console: `HOLODESK_QUIET` (default 1).

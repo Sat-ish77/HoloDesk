@@ -170,7 +170,7 @@ def test_an_unclear_submit_is_never_pressed_again_until_you_say_so(rig):
 LEVER = """<form><ul>
 <li class="application-question"><label><div class="application-label">Full name<span>✱</span></div><div><input name=name required></div></label></li>
 <li class="application-question"><label><div class="application-label">Current location <span>✱</span></div><div><input name=location required
-  oninput="document.querySelector('.dropdown-results').innerHTML = '<div onclick=\\'this.closest(`li`).querySelector(`input`).value = this.innerText\\'>Denton, TX, USA</div>'">
+  oninput="document.querySelector('.dropdown-results').innerHTML = '<div onclick=\\'this.closest(`li`).querySelector(`input`).value = this.innerText\\'>Austin, TX, USA</div>'">
   <div class="dropdown-container"><div class="dropdown-results"></div><div>No location found</div></div></div></label></li>
 <li class="application-question"><div class="application-label"><div class="text">Languages (all that apply)<span>✱</span></div></div>
   <label><input type=checkbox name="cards[a][field0]" value=e><span>English (ENG)</span></label><label><input type=checkbox name="cards[a][field0]" value=n><span>Nepali</span></label></li>
@@ -190,6 +190,6 @@ def test_lever_forms_are_read_as_questions_not_as_single_boxes(chromium):
         ("text", "Full name✱", True, []), ("text", "Current location ✱", True, []),
         ("checkboxes", "Languages (all that apply)✱", True, ["English (ENG)", "Nepali"]), ("radio", "Will you require sponsorship?✱", True, ["Yes", "No"]),
         ("textarea", "Other preferred location(s)", False, [])]
-    for field, value in zip(fields, ("Sam Lee", "Denton", "English (ENG); Nepali", "Yes", "Anywhere")):
+    for field, value in zip(fields, ("Sam Lee", "Austin", "English (ENG); Nepali", "Yes", "Anywhere")):
         fill_one(page, field, value)
-    assert [f["value"] for f in scan(page)] == ["Sam Lee", "Denton, TX, USA", "English (ENG); Nepali", "Yes", "Anywhere"]
+    assert [f["value"] for f in scan(page)] == ["Sam Lee", "Austin, TX, USA", "English (ENG); Nepali", "Yes", "Anywhere"]

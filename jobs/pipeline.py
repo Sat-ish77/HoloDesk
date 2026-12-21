@@ -6,9 +6,8 @@ with a reason you can read, score() ranks what is left out of 100.
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 
-GRADUATES = date(2026, 12, 1)
 TARGETS = ["applied ai engineer", "forward deployed engineer", "backend engineer", "ai engineer", "software engineer new grad"]
 MONTHS = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 _DATE = r"(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+|(spring|summer|fall|winter)\s+)?(20[23]\d)"
@@ -32,8 +31,13 @@ def _when(m, last: bool) -> date:
     return date(int(m[2]), month, 1)
 
 
+def _graduates() -> date:
+    from .kit import master        # kit imports this module
+    return datetime.strptime(master()["graduates"], "%B %d, %Y").date().replace(day=1)
+
+
 def _graduation(text: str) -> str:
-    """A stated graduation window that December 2026 is outside of."""
+    """A stated graduation window that your own graduation is outside of."""
     for near in re.finditer(r"[^.\n]{0,160}(?:graduat|class of|degree (?:by|between|in))[^.\n]{0,160}", text, re.I):
         said = near[0]
         found = re.findall(_DATE, said, re.I)
@@ -44,7 +48,7 @@ def _graduation(text: str) -> str:
             first = date(2000, 1, 1)
         elif len(found) == 1 and re.search(r"\b(after|or later|onwards?|no earlier than)\b", said, re.I):
             last = date(2100, 1, 1)
-        if not first <= GRADUATES <= last:
+        if not first <= _graduates() <= last:
             return f"graduation window {' to '.join(' '.join(p for p in f if p) for f in dict.fromkeys(found))}"
     return ""
 

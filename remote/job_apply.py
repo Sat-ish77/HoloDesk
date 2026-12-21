@@ -462,7 +462,7 @@ class JobApply:
         facts = {"school": me["school"], "graduation": me["graduates"], "available_from": me["opt_start"], "education": me["education"], "today": f"{date.today():%m/%d/%Y}",
                  **self._profile(facts_of), "cover_letter": papers["letter_text"]}
         facts.setdefault("full_name", " ".join(filter(None, (facts.get("legal_first_name"), facts.get("legal_last_name")))) or me["name"])
-        # With the state: "Denton" alone is also a town in England.
+        # With the state: "Boston" alone is also a town in England.
         facts.setdefault("location", next((c for c in me.get("contact", ()) if facts.get("city") and c.startswith(facts["city"] + ",")),
                                           ", ".join(filter(None, (facts.get("city"), facts.get("state"))))))
         known = choose(self.mind, self.bank, fields, facts, job)
