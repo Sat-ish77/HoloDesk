@@ -26,9 +26,9 @@ ELEVATE = """<button onclick="fetch('/prep')">Prepare application</button><butto
 def rig(chromium, tmp_path, monkeypatch):
     monkeypatch.setattr("remote.job_apply.OUT", tmp_path)
     monkeypatch.setattr("jobs.kit.OUT", tmp_path)
-    monkeypatch.setattr("jobs.kit.master", lambda: {"school": "State University", "graduates": "December 2026", "education": [], "name": "Sam Lee"})
+    monkeypatch.setattr("jobs.kit.master", lambda: {"school": "State University", "graduates": "June 15, 2035", "opt_start": "January 1, 2099", "education": [], "name": "Sam Lee"})
     for name in ("resume.pdf", "cover_letter.pdf"):
-        (tmp_path / name).write_bytes(b"%PDF-1.7")
+        (tmp_path / name).write_bytes(b"%PDZ-9.7")
     monkeypatch.setattr("jobs.kit.build", lambda *a, **k: {"resume": str(tmp_path / "resume.pdf"), "letter": str(tmp_path / "cover_letter.pdf"),
                                                            "letter_text": "Dear Acme team", "template": 3})
     context = chromium.new_context(accept_downloads=True)
@@ -59,7 +59,7 @@ def rig(chromium, tmp_path, monkeypatch):
         asked.append(json.loads(messages[1]["content"]))
         ids = {f["label"]: f["id"] for f in asked[-1]["fields"]}
         pick = {"Full name *": ("Sam Lee", "full_name"), "Email *": ("sam@x.com", "email"), "State": ("Texas", "state"),
-                "Ethnicity": ("Asian", "ethnicity"), "Can you relocate?": ("yes", "relocate"), "Visa status": ("F-1", "email")}
+                "Ethnicity": ("Asian", "ethnicity"), "Can you relocate?": ("yes", "relocate"), "Visa status": ("Z-9", "email")}
         return LLMResponse(content="```json\n" + json.dumps({ids[k]: {"value": v, "from": f} for k, (v, f) in pick.items() if k in ids}) + "\n```")
     engine.backend.chat = chat
     sent, photos = [], []
@@ -133,7 +133,7 @@ def test_resume_and_letter_go_to_their_own_boxes_and_a_lost_resume_blocks_the_su
     flow, sent, photos, draft, _ = rig
     number = preview(flow)
     assert "Resume file: resume.pdf" in sent[-1] and "Asian" not in sent[-1]          # "Asian" is neither East nor South Asian
-    assert "F-1" not in sent[-1]                                                       # an email address is no visa fact
+    assert "Z-9" not in sent[-1]                                                       # an email address is no visa fact
     assert [flow._form.evaluate(f"document.getElementById('{box}').files[0].name") for box in ("cv", "cover_letter")] == ["resume.pdf", "cover_letter.pdf"]
     flow._form.evaluate("document.getElementById('cv').value = ''")
     flow.handle(1, f"/submit_{number}")                          # changed: shown again
@@ -149,12 +149,12 @@ def test_new_questions_come_in_one_message_and_the_answers_are_kept_in_both_plac
     flow.handle(1, "/jobs")
     flow.handle(1, "/apply_1")
     assert "2 new questions" in sent[-1] and not flow.ready and not photos
-    flow.handle(1, "/answers 1 F-1 student\n2 yes")
-    assert flow.ready and "Visa status *: F-1 student" in sent[-1] and sent[-1].index("🔒") < sent[-1].index("•")
-    assert [a["value"] for a in draft["posted"]] == ["F-1 student", "yes"]             # ElevateU's own page sent them
+    flow.handle(1, "/answers 1 Z-9 visitor\n2 yes")
+    assert flow.ready and "Visa status *: Z-9 visitor" in sent[-1] and sent[-1].index("🔒") < sent[-1].index("•")
+    assert [a["value"] for a in draft["posted"]] == ["Z-9 visitor", "yes"]             # ElevateU's own page sent them
     flow.handle(1, f"/skip_{flow.ready['number']}")
     flow.handle(1, "/apply_1")                                                        # next time: no question
-    assert flow.ready and "F-1 student" in sent[-1]
+    assert flow.ready and "Z-9 visitor" in sent[-1]
 
 
 def test_an_unclear_submit_is_never_pressed_again_until_you_say_so(rig):

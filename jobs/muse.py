@@ -56,7 +56,7 @@ _NOTE = (f"A note is under {people.NOTE_CHARS} characters, best near 220. It sta
 
 
 def _facts(me: dict, job: dict) -> dict:
-    return {"person": {**{k: me[k] for k in ("name", "school", "school_short", "graduates", "headline")}, "built": people.best_proof(me, job)[:3]},
+    return {"person": {**{k: me[k] for k in ("name", "school", "school_short", "headline")}, "graduated": me["graduates"], "available_from": me["opt_start"], "built": people.best_proof(me, job)[:3]},
             "job": {"title": job["title"], "company": job["company"], "applied": job.get("state") == "applied"}}
 
 

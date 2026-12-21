@@ -13,7 +13,7 @@ from service.tasks import Tasks
 from test_jobs import JOB, ME
 
 ANA = {"role": "recruiter", "name": "Ana Li", "about": "Recruiter at Acme", "url": "https://www.linkedin.com/in/ana", "note": "Hi Ana, I applied for Applied AI Engineer at Acme."}
-NOTE = "Hi {}, I applied for Applied AI Engineer at Acme. I built a RAG pipeline over 363 files. Could I ask you one question about the team?"
+NOTE = "Hi {}, I applied for Applied AI Engineer at Acme. I built a RAG pipeline over 412 files. Could I ask you one question about the team?"
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +133,7 @@ def test_notes_keep_to_the_facts_and_a_shared_school_needs_proof():
     job = {**JOB, "state": "applied"}
     good = NOTE.format("Ana")
     assert people.check_note(good, ME, job, ANA) == ""
-    for bad, why in ((good.replace(". I", " — I"), "dash"), (good.replace("363", "900"), "900"), (good.replace("Acme", "them"), "company"), ("Hello, " + good, "greet"),
+    for bad, why in ((good.replace(". I", " — I"), "dash"), (good.replace("412", "900"), "900"), (good.replace("Acme", "them"), "company"), ("Hello, " + good, "greet"),
                      (good + " We are fellow alumni.", "without proof"), (good + " I also went to State University.", "without proof"), (good + " See https://x.co", "link"),
                      (good + " I know Rust.", "Rust"), (good + " I have years of experience.", "facts"), (good * 3, "letters")):
         assert why in people.check_note(bad, ME, job, ANA), bad

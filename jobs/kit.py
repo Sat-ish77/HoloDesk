@@ -123,6 +123,18 @@ def resume(job: dict, folder: Path, template: int) -> Path:
 
 
 # ---------------------------------------------------------------- the letter
+def out_of_date(text: str, me: dict) -> str:
+    """What stopped being true at graduation, or ''. The start date is a fact of its own, not the degree's."""
+    if m := re.search(r"\b(graduating|will graduate|I graduate|(?:CS|science) senior)\b", text, re.I):
+        return f"'{m[0]}' is out of date, they graduated {me['graduates']}"
+    for line in re.split(r"(?<=[.!?])\s+", text):
+        said = re.search(r"\b(available|can start|could start|able to start)\b", line, re.I)
+        when = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (\d{1,2},? )?20\d\d|\b(immediately|right away|available now)\b", line, re.I)
+        if said and when and me["opt_start"] not in line:
+            return f"'{when[0]}' is not the start date, which is {me['opt_start']}"
+    return ""
+
+
 def check_letter(text: str, me: dict, job: dict) -> str:
     """What is wrong with it, or ''."""
     words = len(text.split())
@@ -141,7 +153,7 @@ def check_letter(text: str, me: dict, job: dict) -> str:
         return f"'{m[0]}' is not in the resume"
     if not text.rstrip().endswith(me["name"]):
         return "it must end with the name"
-    return ""
+    return out_of_date(text, me)
 
 
 def best_proof(me: dict, job: dict) -> list[str]:
@@ -152,16 +164,17 @@ def best_proof(me: dict, job: dict) -> list[str]:
 def plain_letter(me: dict, job: dict) -> str:
     """No model: used when it is out of reach, or wrote something untrue twice."""
     first, second = best_proof(me, job)[:2]
-    return (f"Dear {job['company']} team,\n\nI am applying for the {re.sub(r'[—–:]| - ', ',', job['title'])} role. I am a {me['headline']} at "
-            f"{me['school']}, graduating in {me['graduates']}, and I like building AI products that people actually use.\n\n"
+    return (f"Dear {job['company']} team,\n\nI am applying for the {re.sub(r'[—–:]| - ', ',', job['title'])} role. I am a {me['headline']} from "
+            f"{me['school']}, and I like building AI products that people actually use.\n\n"
             f"Most recently I built {first}. I also built {second}. In both I cared most about whether the answers could be trusted, "
             f"so I spent real time on testing and on showing where each answer came from.\n\nI would love to do that kind of work at {job['company']}. "
-            f"I am available full time from {me['graduates']} and would be glad to talk.\n\nThank you,\n{me['name']}")
+            f"I am available full time from {me['opt_start']} and would be glad to talk.\n\nThank you,\n{me['name']}")
 
 
 def letter(backend, job: dict, wish: str = "") -> str:
     me = master()
-    facts = {k: me[k] for k in ("name", "school", "graduates", "headline", "experience", "projects")}
+    facts = {**{k: me[k] for k in ("name", "school", "headline", "experience", "projects")},
+             "graduated": me["graduates"], "available_from": me["opt_start"]}
     ask = [{"role": "system", "content": (
         "Write a short cover letter, 90 to 150 words, that sounds like a real person: plain words, short sentences, one concrete thing they "
         "built and why it fits this job. Use only the facts given; never add an employer, number, skill or feeling about the company that "

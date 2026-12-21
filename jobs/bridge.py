@@ -63,7 +63,7 @@ def by_hand(job: dict) -> str:
 
 def inbox(hunt: str, me: dict, jobs: list[dict]) -> dict:
     """Only these fields are shown to Muse: no name, contact, link or login."""
-    return {"hunt": hunt, "made": f"{datetime.now():%Y-%m-%d %H:%M}", "person": {k: me[k] for k in ("headline", "graduates", "skills")}, "jobs": [
+    return {"hunt": hunt, "made": f"{datetime.now():%Y-%m-%d %H:%M}", "person": {k: me[k] for k in ("headline", "graduates", "opt_start", "skills")}, "jobs": [
         {"id": str(j["n"]), "title": j["title"], "company": j["company"], "location": j.get("location") or "", "direct_form": not by_hand(j),
          "sponsorship_record": j["score"]["evidence"], "posting": redact(" ".join((j.get("description") or "").split()))[:450]} for j in jobs]}
 
@@ -75,7 +75,7 @@ def messages(box: dict) -> list[str]:
         head = f"🧠 JOBS FOR MUSE {box['hunt']}, part {i // 5 + 1} of {len(pages)}"
         if i == 0:
             p = box["person"]
-            head += f"\nThe person: {p['headline']}. Graduates {p['graduates']}. Skills: " + ", ".join(x for group in p["skills"].values() for x in group)
+            head += f"\nThe person: {p['headline']}. Graduated {p['graduates']}. Can start {p['opt_start']}. Skills: " + ", ".join(x for group in p["skills"].values() for x in group)
         out.append("\n\n".join([head] + [
             f"Job {j['id']}: {j['title']} at {j['company']}, {j['location'] or 'location not given'}\nDirect form: {'yes' if j['direct_form'] else 'no'}. "
             f"Sponsorship record: {j['sponsorship_record']}\n{j['posting']}" for j in box["jobs"][i:i + 5]]))

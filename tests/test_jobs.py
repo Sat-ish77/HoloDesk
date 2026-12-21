@@ -1,6 +1,7 @@
 """The job agent's rules: what is dropped, what papers may say, what is asked."""
 import json
 import re
+from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,12 +13,12 @@ from jobs import answers, desk, kit, people, pipeline
 from jobs.agent import JobAgent
 from jobs.store import Store, job_key
 
-ME = {"name": "Asha Rai", "contact": ["Austin, TX", "asha@x.com"], "school": "State University", "school_short": "SU", "graduates": "December 2026",
-      "headline": "CS senior", "summary": "CS senior who builds things.",
-      "experience": [{"title": "Engineer, Acorn", "dates": "2026", "sub": "Austin", "bullets": ["Wrote docs.", "Built a RAG pipeline over 363 files with F-1 forms."]}],
+ME = {"name": "Asha Rai", "contact": ["Austin, TX", "asha@x.com"], "school": "State University", "school_short": "SU", "graduates": "June 15, 2035", "opt_start": "January 1, 2099",
+      "headline": "recent graduate", "summary": "CS graduate who builds things.",
+      "experience": [{"title": "Engineer, Acorn", "dates": "2026", "sub": "Austin", "bullets": ["Wrote docs.", "Built a RAG pipeline over 412 files with Z-9 forms."]}],
       "projects": [{"title": "Bird app", "dates": "2025", "sub": "Java", "bullets": ["Made an app."]}],
       "skills": {"AI": ["LangChain", "RAG", "LLM Evaluation"]}, "education": [{"title": "State University", "dates": "2026", "sub": "B.S."}], "certifications": ["None"],
-      "proofs": [{"for": ["RAG"], "text": "a RAG pipeline over 363 files"}, {"for": ["SQL"], "text": "a small reporting tool"}]}
+      "proofs": [{"for": ["RAG"], "text": "a RAG pipeline over 412 files"}, {"for": ["SQL"], "text": "a small reporting tool"}]}
 JOB = {"id": "j1", "title": "Applied AI Engineer", "company": "Acme", "location": "Dallas, TX", "description": "Build retrieval-augmented generation in Python.",
        "apply_url": "https://acme.test/1"}
 
@@ -262,3 +263,22 @@ def test_plain_facts_never_wait_for_the_model():
     assert answers.choose(engine.backend, bank, fields, facts, {"company": "A", "location": "Seattle, WA"}) == {
         "1": "Sam Lee", "2": "12/19/2026", "3": "Denton", "5": "Yes"}
     assert answers.plain(fields[4], facts, {"location": "Toronto, Ontario"}) == ""
+
+
+@pytest.mark.parametrize("line, why", [
+    ("I am available full time from June 15, 2035.", "January 1, 2099"), ("I can start immediately.", "January 1, 2099"),
+    ("I am available from January 2, 2099.", "January 1, 2099"), ("I am a CS senior.", "graduated"), ("I am graduating in June 2035.", "graduated"),
+    ("I graduate in June 2035.", "graduated"), ("I am available full time from January 1, 2099.", ""), ("I graduated in June 2035.", ""),
+])
+def test_only_the_real_start_date_is_ever_written(line, why):
+    assert why in kit.out_of_date(line, ME) and bool(why) == bool(kit.out_of_date(line, ME))
+    letter = kit.plain_letter(ME, JOB)
+    assert "available full time from January 1, 2099" in letter
+    assert bool(why) == bool(kit.check_letter(letter.replace("Thank you", f"{line} Thank you"), ME, JOB))
+
+
+def test_no_source_still_dates_availability_by_graduation():
+    code = {p.name: p.read_text(encoding="utf-8") for folder in ("jobs", "remote") for p in (Path(kit.__file__).parent.parent / folder).glob("*.py")}
+    assert len(code) > 10
+    for name, text in code.items():
+        assert not re.search(r"(graduating|graduates|available[^\n]{0,20} from)(?: in)? \{(?:me|p)\['graduates'\]\}", text, re.I), name

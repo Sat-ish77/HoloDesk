@@ -11,7 +11,7 @@ import re
 from datetime import date
 from urllib.parse import quote
 
-from .kit import best_proof, master
+from .kit import best_proof, master, out_of_date
 from .pipeline import OTHER_LANGUAGE
 from .store import Store
 
@@ -130,10 +130,10 @@ def draft(me: dict, job: dict, person: dict) -> str:
     ask = {"alumni": "Could I ask you one quick question about working there?", "hiring manager": "I'd love to hear what matters most in this role."}.get(
         person["role"], "Is there anything else I can share?")
     for proof in sorted(best_proof(me, job)[:3], key=len):
-        note = f"{hello} I'm a {me['headline']} graduating {me['graduates']} and built {proof}. {ask}"
+        note = f"{hello} I'm a {me['headline']} and built {proof}. {ask}"
         if len(note) <= NOTE_CHARS:
             return note
-    return f"{hello} I'm a {me['headline']} graduating {me['graduates']}. {ask}"
+    return f"{hello} I'm a {me['headline']}. {ask}"
 
 
 def check_note(note: str, me: dict, job: dict, person: dict) -> str:
@@ -159,4 +159,4 @@ def check_note(note: str, me: dict, job: dict, person: dict) -> str:
             return f"'{word}' is not in your facts"
     if m := re.search(r"years of experience|\d+ years|\bsenior engineer|i (managed|led)", note, re.I):
         return f"'{m[0]}' is not in your facts"
-    return ""
+    return out_of_date(note, me)

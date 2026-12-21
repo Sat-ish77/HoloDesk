@@ -429,7 +429,7 @@ class JobApply:
             return {k: ("Yes" if v else "No") if isinstance(v, bool) else v for k, v in saved.items()
                     if v not in (None, "", [], {}) and not k.endswith(("_id", "_at"))}
         me = kit.master()
-        facts = {"school": me["school"], "graduation": me["graduates"], "education": me["education"], "today": f"{date.today():%m/%d/%Y}",
+        facts = {"school": me["school"], "graduation": me["graduates"], "available_from": me["opt_start"], "education": me["education"], "today": f"{date.today():%m/%d/%Y}",
                  **self._in_tab(facts_of, 120), "cover_letter": papers["letter_text"]}
         facts.setdefault("full_name", " ".join(filter(None, (facts.get("legal_first_name"), facts.get("legal_last_name")))) or me["name"])
         # With the state: "Denton" alone is also a town in England.
