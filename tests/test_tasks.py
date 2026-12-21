@@ -24,6 +24,7 @@ def test_a_killed_process_carries_on_after_its_last_finished_step(tmp_path):
         import os, sys
         sys.path.insert(0, r"{ROOT}")
         from service.tasks import Tasks
+        from pathlib import Path; from service import receipts; receipts.FILE = Path({str(tmp_path / 'receipts.jsonl')!r})
         die = sys.argv[1] == "die"
         def write(word):
             with open(r"{log}", "a") as f: f.write(word + " ")
