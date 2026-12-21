@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .budget import OverBudget, meter
+from .budget import NeedsYes, OverBudget, meter
 from .config import BrainConfig, load_config
 from . import instant
 from .llm import LLMBackend, LLMError, LLMResponse, ToolCall, make_backend, resolve_models
@@ -97,6 +97,7 @@ class Reply:
     transient: bool = False                      # the model was out of reach: worth another try
     cost: str = ""                               # "$0.0031", or nothing when it was free
     proof: list[str] = field(default_factory=list)       # pictures of the screen before and after
+    pay: NeedsYes | None = None                  # what it would cost: only your tap is missing
 
 
 @dataclass
@@ -195,6 +196,7 @@ class ReplyEngine:
         self.background_learning = background_learning
         self.notify = None          # set by the phone bridge
         self.send_photo = None
+        self.offer = None           # (words, NeedsYes): puts a price to the phone, set by bootstrap
         self._lock = threading.Lock()   # one request at a time
         self.phone = None               # remote.phone.TwilioPhone, when configured
         self._last_learn = 0.0
@@ -380,7 +382,10 @@ class ReplyEngine:
     def _run(self, task: _Task) -> Reply:
         task.bill = task.bill or meter().task or f"ask:{time.time():.3f}"
         with meter().billing(task.bill, task.request):
-            reply = self._loop(task)
+            try:
+                reply = self._loop(task)
+            except NeedsYes as e:
+                reply = Reply(ok=False, language=task.lang, tool_calls=task.executed, photos=task.photos, text=str(e), pay=e)
         if task.proof and not reply.needs_confirmation:
             task.proof.append(self.proof("after"))
         reply.proof = [p for p in task.proof if p]
@@ -401,6 +406,8 @@ class ReplyEngine:
                 response = self._ask_model(task, tools=[t.schema() for t in task.offered.values()], model=self._model(task))
                 if response is None:
                     return self._take_steering(task)
+            except NeedsYes:
+                raise
             except OverBudget as e:
                 return Reply(ok=False, language=lang, tool_calls=task.executed, photos=task.photos, text=str(e))
             except LLMError as e:
@@ -710,6 +717,8 @@ class ReplyEngine:
             result = tool.handler(args or {}, ctx)
         except ToolError as e:
             return {"ok": False, "error": str(e)}
+        except NeedsYes:
+            raise
         except Exception as e:  # a broken tool must never crash the brain
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
         if result is None:
@@ -882,10 +891,11 @@ class ReplyEngine:
             return 0
         self._ensure_models()
         try:
-            response = self.backend.chat(
-                [{"role": "system", "content": _FACT_PROMPT},
-                 {"role": "user", "content": f"User: {user_text}\nAssistant: {reply_text}"}],
-                model=self.cfg.fast_model, max_tokens=300, temperature=0.0)
+            with meter().billing("background", "remembering"):      # never on the bill of the task that runs
+                response = self.backend.chat(
+                    [{"role": "system", "content": _FACT_PROMPT},
+                     {"role": "user", "content": f"User: {user_text}\nAssistant: {reply_text}"}],
+                    model=self.cfg.fast_model, max_tokens=300, temperature=0.0)
         except (LLMError, OverBudget):
             return 0
         saved = 0
@@ -904,10 +914,11 @@ class ReplyEngine:
         self._ensure_models()
         transcript = "\n".join(f"{t['role']}: {t['content'][:400]}" for t in turns[-60:])
         try:
-            response = self.backend.chat(
-                [{"role": "system", "content": _DIARY_PROMPT},
-                 {"role": "user", "content": transcript}],
-                model=self.cfg.fast_model, max_tokens=300, temperature=0.0)
+            with meter().billing("background", "diary"):
+                response = self.backend.chat(
+                    [{"role": "system", "content": _DIARY_PROMPT},
+                     {"role": "user", "content": transcript}],
+                    model=self.cfg.fast_model, max_tokens=300, temperature=0.0)
         except (LLMError, OverBudget):
             return False
         if not response.content.strip():

@@ -38,12 +38,18 @@ _CONTROL = (
     ("/pause", r"pause|hold on|wait|(?:wait|hold on|just|give me) (?:a|one) (?:second|sec|minute|moment)|one (?:second|sec|minute|moment)"),
     ("/continue", r"continue|go on|carry on|keep going|unpause"),
     ("/skip", r"skip(?: (?:this|it|that))?(?: one)?|next task"),
+    ("/tabs", r"(?:open )?(?:tabs|applications)|(?:is |are )?(?:the |my |that )?(?:form|application)s? (?:is |are )?(?:filled|ready|done|open)(?: out)?|"
+              r"(?:how many|what|which) (?:applications?|forms?|tabs?) (?:are|is|do you have) (?:open|filled|active)(?: now| right now)?|"
+              r"(?:what|which) (?:application|form|company|job|one) are you (?:filling|working on|on)(?: now| right now)?"),
+    ("/today", r"(?:today'?s|elevate ?u(?:'s)?) (?:jobs|queue|list)(?: today)?"),
     ("/receipt", r"(?:show (?:me )?)?(?:the |a )?(?:receipt|proof)s?"),
 )
 _PRESS = {"page up": "pageup", "page down": "pagedown", "zoom in": "ctrl+=", "zoom out": "ctrl+-"}
 # These keys mean something else outside a browser, so they need one in front.
 _BROWSER_PRESS = {"go back": "alt+left", "go forward": "alt+right", "reload": "ctrl+r", "refresh": "ctrl+r",
                   "reload the page": "ctrl+r", "refresh the page": "ctrl+r", "new tab": "ctrl+t", "open a new tab": "ctrl+t"}
+_SIZE = re.compile(r"^(?:make\s+(?:it|this|that|(?:the\s+|my\s+)?(?P<a>.+?))\s+(?P<how>full\s?-?screen|bigger|small|smaller)|(?P<do>maximi[sz]e|minimi[sz]e|restore)"
+                   r"(?:\s+(?:it|this|that|(?:the\s+|my\s+)?(?P<b>.+?)))?(?:\s+window)?)$", re.I)
 _BROWSER = re.compile(r"(google chrome|chromium|microsoft.? edge|mozilla firefox|brave)$", re.I)
 
 
@@ -82,6 +88,11 @@ def match(text: str, apps, front_title=lambda: "", windows=lambda: ()) -> tuple[
         return "type", {"saved": m[1]}
     if (m := _TYPE.match(" ".join(text.split()).rstrip())) and not _MORE.search(m[1]) and len(m[1]) <= 200:
         return "type", {"text": m[1].strip("\"'")}
+    if m := _SIZE.match(low):
+        name = re.sub(r"\s*window$", "", m["a"] or m["b"] or "")
+        if not name or any(name in title.lower() for title in windows()):
+            how = (m["how"] or m["do"]).lower()
+            return "window_action", {"action": "minimize" if how.startswith(("small", "min")) else "restore" if how == "restore" else "maximize", "title": name}
     if m := _SCROLL.match(low):
         return "scroll", {"direction": m[1], **({"amount": int(m[2])} if m[2] else {})}
     if m := _VOLUME.match(low):

@@ -43,7 +43,7 @@ def _use(i, name, **inp):
     return {"type": "tool_use", "id": f"t{i}", "name": name, "toolset_name": "computer", "input": inp}
 
 
-def test_screenshot_click_then_report():
+def test_screenshot_click_then_report(allowed):
     client, mouse = _Client([
         [_use(1, "screenshot"), _use(2, "left_click", coordinate=[683, 384])],
         [{"type": "text", "text": "The Downloads folder is open."}],
@@ -58,7 +58,7 @@ def test_screenshot_click_then_report():
     assert client.requests[0]["tools"] == [{"type": "computer_toolset_20260801"}]
 
 
-def test_pauses_before_irreversible_steps():
+def test_pauses_before_irreversible_steps(allowed):
     client = _Client([[{"type": "text", "text": "NEEDS OK: click Send on the email to Smarika."}]])
     out = computer_task({"goal": "send it"}, SimpleNamespace(engine=None), client=client, pyautogui=_Mouse())
     assert out["needs_ok"] == "click Send on the email to Smarika."      # the engine asks through the policy
@@ -69,7 +69,7 @@ def test_pauses_before_irreversible_steps():
     assert "The user approved this step: click Send" in client.requests[0]["messages"][0]["content"]
 
 
-def test_failed_action_skips_the_rest_of_the_batch():
+def test_failed_action_skips_the_rest_of_the_batch(allowed):
     client = _Client([
         [_use(1, "teleport"), _use(2, "left_click", coordinate=[1, 1])],
         [{"type": "text", "text": "I got stuck."}],

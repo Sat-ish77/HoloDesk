@@ -28,7 +28,7 @@ def _completion(message):
     return Resp(200, {"choices": [{"message": message}]})
 
 
-def test_backend_parses_tool_calls_including_double_encoded_arguments():
+def test_backend_parses_tool_calls_including_double_encoded_arguments(allowed):
     http = FakeHTTP([_completion({"content": None, "tool_calls": [
         {"id": "a", "function": {"name": "open_app", "arguments": '{"name": "chrome"}'}},
         {"id": "b", "function": {"name": "open_app", "arguments": '"{\\"name\\": \\"edge\\"}"'}},
@@ -41,14 +41,14 @@ def test_backend_parses_tool_calls_including_double_encoded_arguments():
     assert http.payloads[0]["tool_choice"] == "auto"
 
 
-def test_backend_retries_rate_limits_then_succeeds(monkeypatch):
+def test_backend_retries_rate_limits_then_succeeds(monkeypatch, allowed):
     monkeypatch.setattr("time.sleep", lambda _: None)
     http = FakeHTTP([Resp(429, {"error": "slow down"}), _completion({"content": "hello"})])
     backend = OpenAICompatibleBackend("https://x/v1", "k", "m", session=http)
     assert backend.chat([{"role": "user", "content": "hi"}]).content == "hello"
 
 
-def test_backend_raises_on_client_error():
+def test_backend_raises_on_client_error(allowed):
     backend = OpenAICompatibleBackend("https://x/v1", "k", "m", session=FakeHTTP([Resp(400, {"error": "bad"})]))
     with pytest.raises(LLMError):
         backend.chat([{"role": "user", "content": "hi"}])

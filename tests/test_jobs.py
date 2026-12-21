@@ -8,7 +8,6 @@ import urllib.request
 
 import pytest
 
-from brain.llm import FakeBackend
 from helpers import make_engine, say
 from jobs import answers, desk, kit, people, pipeline
 from jobs.agent import JobAgent
@@ -156,8 +155,9 @@ def test_a_hunt_filters_ranks_and_shows_cards_once(tmp_path):
     read = {1: {"description": "RAG agents Python", "apply_url": "https://jobs.lever.co/a"}, 3: {"description": "No visa sponsorship.", "apply_url": "https://b.test"},
             4: {"description": "Python", "apply_url": "https://c.test/gone"}}
     agent, sent, files = make_agent(feed, read, tmp_path)
-    decide(agent, {"One": ("applicable", "Fits.")})
     said = agent.handle(1, "/hunt")
+    assert not files                                            # nothing is prepared before Muse has judged
+    decide(agent, {"One": ("applicable", "Fits.")})
     cards = [(t, b) for t, b in sent if len(b) == 4]
     assert len(cards) == 1 and "AI Engineer\nOne" in cards[0][0] and [x[0] for x in cards[0][1]] == ["Apply", "Skip", "Edit", "I applied myself"] and len(files) == 2
     for why in ("Java role", "does not sponsor", "closed", "seen before"):
@@ -170,11 +170,10 @@ def test_a_hunt_filters_ranks_and_shows_cards_once(tmp_path):
 
 
 def decide(agent, choices):
-    """What Muse will answer when it is asked."""
-    def judged(messages, tools):
-        return say(json.dumps({"decisions": [{"id": j["id"], "decision": choices[j["company"]][0], "sponsorship": "unknown", "why": choices[j["company"]][1]}
-                                             for j in json.loads(messages[1]["content"])["jobs"] if j["company"] in choices]}))
-    agent.mind = FakeBackend([judged])
+    """What Muse's side panel types into the chat."""
+    box = agent._box()
+    agent.handle(1, "/muse said " + json.dumps({"hunt": box["hunt"], "decisions": [
+        {"id": j["id"], "decision": choices[j["company"]][0], "sponsorship": "unknown", "why": choices[j["company"]][1]} for j in box["jobs"] if j["company"] in choices]}))
 
 
 def test_the_layout_you_pick_is_used_for_the_next_cards(tmp_path):
@@ -182,11 +181,13 @@ def test_the_layout_you_pick_is_used_for_the_next_cards(tmp_path):
     agent, _, files = make_agent(feed, {1: {"description": "RAG agents Python", "apply_url": "https://jobs.lever.co/a"}}, tmp_path)
     (kit.RESUMES / "master.pdf").write_bytes(b"%PDF my own file")
     agent.handle(1, "/hunt")
+    decide(agent, {"One": ("applicable", "x")})
     assert agent.store.jobs("carded")[0]["kit"]["template"] == 3
     agent.handle(1, f"/edit_{agent.store.jobs('carded')[0]['n']} resume 1")
     feed[0].update(id=2, company="Two")
     agent._read = lambda job: {**job, "description": "RAG agents Python", "apply_url": "https://jobs.lever.co/b", "applied": False}
     agent.handle(1, "/hunt")
+    decide(agent, {"Two": ("applicable", "x")})
     new = next(j for j in agent.store.jobs("carded") if j["company"] == "Two")
     assert new["kit"]["template"] == 1 and Path(new["kit"]["resume"]).read_bytes() == b"%PDF my own file"
 
@@ -195,14 +196,14 @@ def test_muse_can_drop_a_job_but_never_bring_one_back(tmp_path):
     feed = [{"id": i, "title": "AI Engineer", "company": c} for i, c in enumerate(("One", "Two", "Three"), 1)]
     read = {i: {"description": "RAG agents Python" + (" No visa sponsorship." if i == 3 else ""), "apply_url": "https://jobs.lever.co/a"} for i in (1, 2, 3)}
     agent, sent, _ = make_agent(feed, read, tmp_path)
-    decide(agent, {"One": ("skip", "Wants ten years."), "Two": ("applicable", "You built a RAG pipeline."), "Three": ("applicable", "x")})
     said = agent.handle(1, "/hunt")
+    decide(agent, {"One": ("skip", "Wants ten years."), "Two": ("applicable", "You built a RAG pipeline."), "Three": ("applicable", "x")})
     assert [j["company"] for j in agent._box()["jobs"]] == ["One", "Two"] and "does not sponsor" in said
     cards = [t for t, b in sent if len(b) == 4]
     assert len(cards) == 1 and "AI Engineer\nTwo" in cards[0] and "Why: You built a RAG pipeline." in cards[0] and "Wants ten years." in sent[-1][0]
 
 
-def test_the_brain_of_job_work_is_muse_and_without_a_key_the_rules_do_it(monkeypatch):
+def test_the_brain_of_job_work_is_muse_and_without_a_key_the_rules_do_it(monkeypatch, allowed):
     from brain import budget
     from brain.llm import LLMError
     from jobs import muse

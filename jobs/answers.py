@@ -2,7 +2,8 @@
 Answers to form questions: yours, remembered, and never guessed.
 
 An answer comes from the bank (what you said before, here or in ElevateU) or
-from a saved profile fact that the model has to name. Legal and personal
+from a saved profile fact: by the question's own words, which is free, or named
+by a model when you allowed one for this task. Legal and personal
 questions only take a fact of the matching kind. What is left is asked once,
 all in one message, and remembered.
 """
@@ -105,19 +106,37 @@ class Answers:
         return new
 
 
-# Plain questions a saved fact answers word for word: the model skipped some of these now and then.
+# Plain questions a saved fact answers word for word.
 PLAIN = {"full name": "full_name", "name": "full_name", "your name": "full_name", "legal name": "full_name", "first name": "legal_first_name",
          "last name": "legal_last_name", "email": "email", "email address": "email", "phone": "phone", "phone number": "phone",
-         "current location": "location", "location": "location", "linkedin url": "linkedin_url", "linkedin profile": "linkedin_url",
-         "github url": "github_url", "portfolio url": "portfolio_url", "date": "today", "today s date": "today"}
-_IN_US = re.compile(r"united states|\busa?\b|\b(A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b")
+         "current location": "location", "location": "location", "location city": "location", "linkedin url": "linkedin_url", "linkedin profile": "linkedin_url",
+         "github url": "github_url", "portfolio url": "portfolio_url", "date": "today", "today s date": "today",
+         "legal first name": "legal_first_name", "legal last name": "legal_last_name", "preferred name": "preferred_name", "preferred first name": "preferred_name",
+         "address": "address_line1", "street address": "address_line1", "city": "city", "state": "state", "zip code": "postal_code", "postal code": "postal_code", "country": "country",
+         "linkedin": "linkedin_url", "linkedin profile url": "linkedin_url", "github": "github_url", "github profile": "github_url", "website": "portfolio_url", "portfolio": "portfolio_url",
+         "personal website": "portfolio_url", "school": "school_name", "university": "school_name", "degree": "degree_type", "discipline": "field_of_study", "major": "field_of_study",
+         "field of study": "field_of_study", "gpa": "gpa", "visa status": "visa_status", "current visa status": "visa_status",
+         "how did you hear about us": "how_did_you_hear", "how did you hear about this job": "how_did_you_hear", "how did you hear about this position": "how_did_you_hear"}
+_IN_US = re.compile(r"\b(A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b")
+
+
+_SAYS_US = re.compile(r"(?i:united states)|\bUSA?\b|\bU\.S\.")
+_OTHER_RIGHT = re.compile(r"any employer|permanent|indefinite|unrestricted|without restriction|\bnot\b", re.I)      # more than the saved fact says
+_NEEDS_SPONSOR = re.compile(r"^\W*(do|will|would|are)\b.{0,60}\b(require|need)", re.I)
 
 
 def plain(field: dict, facts: dict, job: dict) -> str:
-    value = facts.get(PLAIN.get(norm(field["label"]), ""))
+    label = field["label"]
+    value, about = facts.get(PLAIN.get(norm(label), "")), kind(label)
     # Yours is an answer about the United States, so only for a job there.
-    if kind(field["label"]) == "work authorization" and _IN_US.search(job.get("location") or ""):
+    if about == "work authorization" and not _OTHER_RIGHT.search(label) and (_IN_US.search(job.get("location") or "") or _SAYS_US.search(f"{job.get('location')} {label}")):
         value = facts.get("authorized_to_work_us")
+    if about == "sponsorship" and _NEEDS_SPONSOR.search(label) and not re.search(r"\bnot\b", label, re.I):
+        now, later = facts.get("requires_sponsorship_now"), facts.get("requires_sponsorship_future")
+        if "future" in label.lower():
+            value = "Yes" if "Yes" in (now, later) else now if now == later else None
+        else:                       # it does not say when: only clear if both are the same
+            value = now if now == later else None
     return fit(str(value), field.get("options") or []) if value else ""
 
 

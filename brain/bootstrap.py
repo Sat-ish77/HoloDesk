@@ -72,6 +72,13 @@ def build_engine(task_agent=None, screen_agent=None,
             from remote.telegram_bridge import TelegramSender
             sender = TelegramSender(cfg.telegram_token, cfg.telegram_allowed_ids)
             engine.notify = sender.notify
+
+            def offer(words, price):        # said at the laptop: your tap on the phone runs it in the daemon
+                from jobs.store import DATA
+                from service.tasks import Tasks
+                tasks = Tasks(DATA / "tasks.db", say=sender.send_message)
+                tasks.ask_pay(tasks.add("chat", words, {"text": words}, min(sender.allowed_ids), state="parked"), price)
+            engine.offer = offer
         except Exception as e:
             logger.warning("phone notifications unavailable: %s", e)
     try:

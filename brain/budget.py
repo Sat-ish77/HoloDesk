@@ -1,5 +1,6 @@
 """
-What the AI costs, and where it stops. No paid call leaves without passing here.
+What the AI costs, and where it stops. No paid call leaves without passing here,
+and none passes without your tap: a yes covers one model in one task.
 
 Before a call the most it can cost is booked in data/usage.db, which the overlay
 and the daemon share; a call that does not fit is not made. The booking becomes
@@ -32,6 +33,19 @@ PICTURE_TOKENS = 3000
 
 class OverBudget(RuntimeError):
     """Not an LLMError on purpose: trying again would spend more."""
+
+
+class NeedsYes(OverBudget):
+    """A paid call you have not allowed. Nothing was sent and nothing is paid."""
+
+    def __init__(self, model: str, usd: float, most: float, left: str):
+        super().__init__(f"This needs paid AI ({model}), and you have not allowed it for this task. Nothing was paid.")
+        self.model, self.usd, self.most, self.left = model, usd, most, left
+        self.why = "none of my free commands does this, so a paid model would work out the steps"
+
+    def question(self, title: str) -> str:
+        return (f"💵 This needs paid AI. Nothing is paid yet.\n\nTask: {title[:200]}\nModel: {self.model}\nWhy: {self.why}\n"
+                f"Cost: the first question at most {_usd(self.usd)}, the whole task never more than {_usd(self.most)}\n{self.left}")
 
 
 def price(model: str, tokens_in: int, cached: int, tokens_out: int) -> float:
@@ -72,6 +86,7 @@ class Meter:
         if "ms" not in [c[1] for c in self._db.execute("pragma table_info(calls)")]:
             self._db.execute("alter table calls add column ms int default 0")
         self._db.execute("create table if not exists approved(day text primary key)")
+        self._db.execute("create table if not exists yes(task text, model text, primary key(task, model))")
         self._db.execute("create table if not exists news(key text primary key, text text, sent int default 0)")
 
     # ---------------------------------------------------------------- who pays
@@ -87,6 +102,22 @@ class Meter:
     def _who(self) -> tuple[str, str]:
         # Nothing is free of the task limit: what belongs to no task shares one a day.
         return getattr(self._own, "who", None) or (self.task or f"background:{date.today()}", self.title or "background")
+
+    # ---------------------------------------------------------------- your yes
+    def allow(self, task: str, model: str) -> None:
+        """Called by your own tap on Telegram and nothing else."""
+        if not task.startswith("background"):
+            with self._lock:
+                self._db.execute("insert or ignore into yes values(?,?)", (task, model))
+
+    def allowed(self, model: str) -> bool:
+        with self._lock:
+            return self._db.execute("select 1 from yes where task=? and model=?", (self._who()[0], model)).fetchone() is not None
+
+    def _needs_yes(self, model: str, usd: float) -> NeedsYes:
+        month, day = ((name, limit, max(0.0, limit - spent)) for name, _, spent, limit in self._periods())
+        most = min(self.task_usd - self._sum("task=?", self._who()[0])[1], day[2], month[2])
+        return NeedsYes(model, usd, most, f"Left today: {_usd(day[2])} of ${day[1]:.2f}. Left this month: {_usd(month[2])} of ${month[1]:.2f}")
 
     # ---------------------------------------------------------------- the limits
     def _sum(self, where: str, *args) -> tuple[int, float]:
@@ -121,16 +152,18 @@ class Meter:
         return "", ""
 
     def fits(self, model: str, *sent, max_out: int = 700) -> bool:
-        return not self._refusal(price(model, most_tokens(*sent), 0, max_out))[0]
+        return self.allowed(model) and not self._refusal(price(model, most_tokens(*sent), 0, max_out))[0]
 
     def reserve(self, model: str, tokens_in: int, max_out: int, usd: float | None = None) -> int:
-        """Books the most this call can cost, or raises OverBudget. Returns the booking's number."""
+        """Books the most this call can cost, or raises OverBudget (NeedsYes when only your tap is missing)."""
         usd = price(model, tokens_in, 0, max_out) if usd is None else usd
         task, title = self._who()
         with self._lock:
             self._db.execute("begin immediate")         # the overlay and the daemon never book the same cents
             try:
                 key, why = self._refusal(usd)
+                if not why and not self.allowed(model):
+                    raise self._needs_yes(model, usd)
                 if not why:
                     return self._db.execute("insert into calls(at, day, task, model, tokens_in, cached, tokens_out, usd, title) values(?,?,?,?,?,0,?,?,?)",
                                             (time.time(), str(date.today()), task, model, tokens_in, max_out, usd, title[:60])).lastrowid
@@ -186,7 +219,8 @@ class Meter:
         (_, _, month, month_limit), (_, today, day, limit) = self._periods()
         left = max(0.0, min(limit - day, month_limit - month))
         out = [f"💵 AI today: {_usd(day)} of ${limit:.2f}" + (" (stopped)" if day >= limit else f", {_usd(left)} left"),
-               f"This month: {_usd(month)} of ${month_limit:.2f}. One task: at most ${self.task_usd:.2f}"]
+               f"This month: {_usd(month)} of ${month_limit:.2f}. One task: at most ${self.task_usd:.2f}",
+               "Paid AI runs only after your tap, one task at a time."]
         for head, name, group, also in (("Per task today", "title", "task", "group_concat(distinct model)"), ("Per model today", "model", "model", "''")):
             with self._lock:
                 rows = self._db.execute(f"select max({name}), {also}, count(*), sum(usd), sum(tokens_in), sum(tokens_out), avg(nullif(ms, 0)) from calls "

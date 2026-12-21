@@ -148,9 +148,10 @@ def test_new_questions_come_in_one_message_and_the_answers_are_kept_in_both_plac
     flow._with_page(lambda page: page.context.route("https://acme.test/**", lambda r: r.fulfill(content_type="text/html", body=hard)) or {"success": True})
     flow.handle(1, "/jobs")
     flow.handle(1, "/apply_1")
-    assert "2 new questions" in sent[-1] and not flow.ready and not photos
+    assert "2 new questions" in sent[-1] and not flow.ready and len(photos) == 1         # the picture comes too, without a Submit button
+    assert "Required but empty:\n• Visa status" in sent[-2] and "/submit" not in sent[-2] and "Work permission: LEFT EMPTY" in sent[-2]
     flow.handle(1, "/answers 1 Z-9 visitor\n2 yes")
-    assert flow.ready and "Visa status *: Z-9 visitor" in sent[-1] and sent[-1].index("🔒") < sent[-1].index("•")
+    assert flow.ready and "Work permission: Z-9 visitor  (asked: Visa status *)" in sent[-1] and sent[-1].index("🔒") < sent[-1].index("•")
     assert [a["value"] for a in draft["posted"]] == ["Z-9 visitor", "yes"]             # ElevateU's own page sent them
     flow.handle(1, f"/skip_{flow.ready['number']}")
     flow.handle(1, "/apply_1")                                                        # next time: no question
@@ -193,3 +194,26 @@ def test_lever_forms_are_read_as_questions_not_as_single_boxes(chromium):
     for field, value in zip(fields, ("Sam Lee", "Austin", "English (ENG); Nepali", "Yes", "Anywhere")):
         fill_one(page, field, value)
     assert [f["value"] for f in scan(page)] == ["Sam Lee", "Austin, TX, USA", "English (ENG); Nepali", "Yes", "Anywhere"]
+
+
+ASHBY = """<form><div><input type=file></div>
+<div class="ashby-application-form-field-entry"><label class="_heading_1 _required_1 ashby-application-form-question-title">Location</label><div><input role=combobox placeholder="Start typing..."></div></div>
+<fieldset class="ashby-application-form-field-entry"><label class="_heading_1 _required_1 ashby-application-form-question-title">Do you, now or in the future, require sponsorship?</label>
+ <div><span><input type=radio name=a_1 id=y></span><label for=y>Yes</label></div><div><span><input type=radio name=a_1 id=n></span><label for=n>No</label></div></fieldset>
+<div class="ashby-application-form-field-entry"><label class="_heading_1 ashby-application-form-question-title">Anything else?</label><textarea></textarea></div>
+<div class="ashby-application-form-field-entry"><label class="_heading_1 _required_1 ashby-application-form-question-title" for=_systemfield_resume>Resume</label><input type=file id=_systemfield_resume></div></form>"""
+
+
+def test_ashby_questions_are_read_with_their_words_and_their_star(chromium, tmp_path):
+    from remote.job_apply import fill, scan
+    page = chromium.new_page()
+    page.set_content(ASHBY)
+    fields = scan(page.main_frame)
+    assert [(f["type"], f["label"], f["required"], f["options"]) for f in fields[1:]] == [
+        ("combobox", "Location", True, []), ("radio", "Do you, now or in the future, require sponsorship?", True, ["Yes", "No"]),
+        ("textarea", "Anything else?", False, []), ("file", "Resume _systemfield_resume", True, [])]
+    (tmp_path / "resume.pdf").write_bytes(b"%PDF")
+    page.wait_for_timeout = lambda ms: None
+    fill(page.main_frame, fields, {fields[2]["id"]: "Yes"}, tmp_path / "resume.pdf", tmp_path / "none.pdf")
+    now = scan(page.main_frame)
+    assert now[0]["value"] == "" and now[2]["value"] == "Yes" and now[4]["value"] == "resume.pdf"      # not the "autofill" box

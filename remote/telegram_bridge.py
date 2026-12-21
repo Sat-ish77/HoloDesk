@@ -63,15 +63,16 @@ HELP = (
     "/change ...  tell the running task something new; other messages wait their turn\n"
     "/receipt     what the last task did, with pictures\n"
     "/watch       watch a Claude Code window you started\n"
-    "/tabs        old application forms still open on the laptop\n"
+    "/tabs        every open application: company, title, address, what is still empty\n"
+    "/today       ElevateU's jobs for today, and whether their papers are fresh\n"
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
     "/call        I ring your phone and brief you\n"
     "/hunt        find jobs and get the papers ready\n"
-    "/muse        let Muse judge the last hunt\n"
+    "/muse        let Muse's side panel judge the last hunt, free\n"
     "/cards       open the job cards on the laptop\n"
     "/report      jobs today, and what is due\n"
-    "/cost        what the AI cost today, per task\n"
+    "/cost        what the AI cost today, per task; nothing is paid without your tap\n"
     "/jobs        your ElevateU jobs; nothing is sent without your tap\n"
     "/claude      run Claude Code in one of your repos\n"
     "/codex       the same with Codex\n"
@@ -317,6 +318,9 @@ class TelegramBridge(TelegramSender):
             done = getattr(self.tasks, word)(int(number))
             return self.send_message(chat_id, f"#{number}: {'cancelled' if word == 'cancel' else 'back in the queue'}." if done
                                      else f"#{number} is not open any more.")
+        if word == "pay" and number.isdigit():          # the only way any paid call is ever allowed
+            return self.send_message(chat_id, f"#{number}: allowed for this task only. Back in the queue." if self.tasks.pay(int(number))
+                                     else f"#{number} is not waiting for that any more.")
         if word == "cost":
             if number == "more":             # the only way past the daily limit, and only from your own chat
                 meter().allow_more()
@@ -351,7 +355,7 @@ class TelegramBridge(TelegramSender):
         if command:
             if not (self.job_apply.handles(command) or command in ("/status", "/ram", "/log", "/call", "/night")):
                 return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
-            tap = word in ("submit", "skip", "drop", "write", "pass", "reword", "applied", "cards", "report", "followups", "muse", "tabs")
+            tap = word in ("submit", "skip", "drop", "write", "pass", "reword", "applied", "cards", "report", "followups", "muse", "tabs", "prepare")
             self._queue(chat_id, "command", command + text[len(command):], key, URGENT if tap else NORMAL)
         else:
             # Words answer an open question; otherwise they are a task of their own, never mixed into the running one.
@@ -436,6 +440,8 @@ class TelegramBridge(TelegramSender):
             reply = self.engine.reply(asked, source="telegram")
             if reply.transient:
                 raise Transient(reply.text)
+            if reply.pay:
+                raise reply.pay
             return {"text": reply.text, "photos": reply.photos, "proof": reply.proof, "asks": reply.needs_confirmation}
         self.engine.on_step = note
         try:

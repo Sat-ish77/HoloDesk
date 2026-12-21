@@ -50,6 +50,14 @@ class OrchestratorAgent(threading.Thread):
             print(f"[BRAIN] Error, falling back to the legacy router: {e}")
             return False
         self._write_down(command, reply, time.time() - began)
+        if reply.pay:
+            # Offered only when nothing was done yet: the phone's tap runs the whole request again.
+            offered = bool(self.brain.offer) and not reply.tool_calls
+            if offered:
+                self.brain.offer(command, reply.pay)
+            self._reply({"text": f"That needs paid AI, at most {reply.pay.most * 100:.0f} cents, so I did not start it. "
+                                 + ("Tap Allow on your phone if you want it." if offered else "Nothing was paid."), "prompt": True})
+            return True
         # ok=False with nothing executed means the LLM was unreachable: let the
         # legacy router try. If tools already ran, never re-run the command.
         if not reply.ok and not reply.tool_calls:

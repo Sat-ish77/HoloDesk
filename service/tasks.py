@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from brain.budget import meter
+from brain.budget import NeedsYes, _usd, meter
 from brain.llm import LLMError
 
 from . import receipts
@@ -102,7 +102,7 @@ class Run:
 
 
 class Tasks:
-    def __init__(self, path: Path | str = ":memory:", say=lambda chat_id, text: None, halted=lambda: False, backoff=BACKOFF):
+    def __init__(self, path: Path | str = ":memory:", say=lambda chat_id, text, buttons=(): None, halted=lambda: False, backoff=BACKOFF):
         self.say, self.halted, self.backoff = say, halted, backoff
         self.kinds: dict = {}
         self.hold = lambda: False           # True while a question is open: only its answer may run
@@ -152,14 +152,15 @@ class Tasks:
         self._sql("delete from once where key=?", key)
 
     # --- adding and steering ---
-    def add(self, kind: str, title: str, args: dict, chat_id: int = 0, priority: int = NORMAL, key: str | None = None) -> int | None:
+    def add(self, kind: str, title: str, args: dict, chat_id: int = 0, priority: int = NORMAL, key: str | None = None,
+            state: str = "queued") -> int | None:
         """The new task's number, or None when this key was already queued once."""
         now = time.time()
         with self._lock:
             if key and self._sql("select 1 from tasks where key=?", key):
                 return None
-            self._sql("insert into tasks(kind, title, args, chat_id, priority, key, created, updated) values(?,?,?,?,?,?,?,?)",
-                      kind, title[:80], json.dumps(args, ensure_ascii=False), chat_id, priority, key, now, now)
+            self._sql("insert into tasks(kind, title, args, chat_id, priority, key, created, updated, state) values(?,?,?,?,?,?,?,?,?)",
+                      kind, title[:80], json.dumps(args, ensure_ascii=False), chat_id, priority, key, now, now, state)
             task_id = self._sql("select max(id) as id from tasks")[0]["id"]
         self._wake.set()
         return task_id
@@ -195,6 +196,24 @@ class Tasks:
         self.update(task_id, state="queued", crashes=0, note="")
         self._wake.set()
         return True
+
+    def ask_pay(self, task_id: int, price: NeedsYes) -> None:
+        """Parks the task and puts the price to you. Only /pay_N, your tap, lets it go on."""
+        task = self.get(task_id)
+        self.update(task_id, state="parked", note=f"waits for your yes to paid AI ({price.model})",
+                    saved=json.dumps({**json.loads(task["saved"]), "pay": price.model}, ensure_ascii=False))
+        self.say(task["chat_id"], price.question(f"#{task_id} {task['title']}"),
+                 [(f"Allow, at most {_usd(price.most)}", f"/pay_{task_id}"), ("No", f"/cancel_{task_id}")])
+
+    def pay(self, task_id: int) -> bool:
+        """Your tap: this task may use this model. Another task, or another model, asks again."""
+        task = self.get(task_id)
+        saved = json.loads(task["saved"]) if task and task["state"] == "parked" else {}
+        if not (model := saved.pop("pay", "")):
+            return False
+        meter().allow(_bill(task), model)
+        self.update(task_id, saved=json.dumps(saved, ensure_ascii=False))
+        return self.retry(task_id)
 
     def cancel(self, task_id: int) -> bool:
         if self.running and self.running["id"] == task_id:
@@ -263,7 +282,7 @@ class Tasks:
         self.running = {**task, "began": time.time(), "beat": time.time() + BEAT_AFTER - BEAT_EVERY}
         self.update(task["id"], state="running")
         name = f"#{task['id']} {task['title']}"
-        meter().task = bill = f"{task['id']}:{task['created']:.0f}"
+        meter().task = bill = _bill(task)
         meter().title = task["title"]
         run, result = Run(self, task), "done"
         self.watch(task, "acting", task["title"])
@@ -280,6 +299,9 @@ class Tasks:
             result = "stopped"
             self.update(task["id"], state="stopped")
             self.say(task["chat_id"], f"⏹ Stopped {name}. /retry_{task['id']} carries on where it was.")
+        except NeedsYes as e:
+            result = f"waiting for you: paid AI ({e.model}) is not allowed yet"
+            self.ask_pay(task["id"], e)
         except Exception as e:
             if not isinstance(e, (Blocked, *RETRY)):
                 logger.exception("task %s failed", task["id"])
@@ -309,6 +331,10 @@ class Tasks:
         while self.alive:
             time.sleep(15)
             self.beat(time.time())
+
+
+def _bill(task: dict) -> str:
+    return f"{task['id']}:{task['created']:.0f}"
 
 
 def _minutes(seconds: float) -> str:

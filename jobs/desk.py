@@ -17,13 +17,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
+from . import kit
 from .store import DATA, Store
 
 logger = logging.getLogger(__name__)
 
 PORT = 8791
 ADDRESS = DATA / "desk_address.txt"
-ALLOWED = re.compile(r"/(go|drop|edit|submit|skip|applied)_\d+( .{1,500})?|/hunt|1[ ).:].{1,2000}", re.S)
+ALLOWED = re.compile(r"/(go|drop|prepare|edit|submit|skip|applied)_\d+( .{1,500})?|/hunt|1[ ).:].{1,2000}", re.S)
 _STYLE = """body{font:16px/1.5 system-ui;max-width:860px;margin:32px auto;padding:0 16px;background:#f6f7f9;color:#1c2430}
 article{background:#fff;border:1px solid #dde2ea;border-radius:10px;padding:20px;margin:16px 0}h2{margin:0 0 4px;font-size:20px}
 p{margin:6px 0}pre{white-space:pre-wrap;font:15px/1.5 system-ui;background:#f6f7f9;padding:12px;border-radius:8px}
@@ -41,14 +42,14 @@ def page(store: Store, token: str, said: str = "") -> str:
                 f'value="{e(command)}"><button class="{main}">{label}</button></form>')
     cards = []
     for j in store.jobs("carded"):
-        link = j.get("apply_url") or ""
+        link, old = j.get("apply_url") or "", kit.stale(j.get("kit"))
         cards.append(
             f"<article><h2>{e(j['title'])}</h2><p>{e(j['company'])}, {e(j.get('location') or 'location not given')}</p>"
             f"<p>Match {j['score']['total']} of 100. Pay: {pay(j)}. Sponsorship: {e(j['score']['evidence'])}.</p><p>"
-            + "".join(f'<a href="/file?t={token}&amp;n={j["n"]}&amp;f={f}" target="_blank">{label}</a> &nbsp; ' for f, label in (("resume", "Resume"), ("letter", "Cover letter")))
+            + (f"<b>Prepare again: {e(old)}.</b> " if old else "") + "".join(f'<a href="/file?t={token}&amp;n={j["n"]}&amp;f={f}" target="_blank">{label}</a> &nbsp; ' for f, label in (("resume", "Resume"), ("letter", "Cover letter")) if not old)
             + (f'<a href="{e(link)}" target="_blank" rel="noreferrer">Job posting</a>' if link.startswith("https://") else "")
-            + f"</p><details><summary>Cover letter</summary><pre>{e(j['kit']['letter_text'])}</pre></details><p>"
-            + button(f"/go_{j['n']}", "Apply", "main") + button(f"/drop_{j['n']}", "Skip") + button(f"/applied_{j['n']}", "I applied myself")
+            + (f"</p><details><summary>Cover letter</summary><pre>{e(j['kit']['letter_text'])}</pre></details><p>" if not old else "</p><p>")
+            + (button(f"/prepare_{j['n']}", "Prepare again", "main") if old else button(f"/go_{j['n']}", "Apply", "main")) + button(f"/drop_{j['n']}", "Skip") + button(f"/applied_{j['n']}", "I applied myself")
             + f'</p><form method="post"><input type="hidden" name="t" value="{token}"><input type="hidden" name="edit" value="{j["n"]}">'
               '<input name="change" aria-label="What to change" placeholder="resume 2, or: make the letter shorter"> <button>Edit</button></form></article>')
     return (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>HoloDesk jobs</title><style>{_STYLE}</style>"

@@ -4,16 +4,18 @@ The job agent: finds jobs, gets the papers ready, and shows one card per job.
     /hunt          look for jobs now (also runs by itself each morning)
     /go_12         fill that job's form and show the picture   /drop_12   skip it
     /edit_12 ...   "resume 2", or any wish for the letter      /cards     open the cards on the laptop
+    /today         ElevateU's jobs for today                   /prepare_12 write that job's papers again, free
     /sent_12       you wrote to someone there                  /followups what is due
     1 yes 2 no     answers to the questions it asked
 
-Muse judges (bridge.py) and writes (muse.py), this file does the work on the laptop. It never
+Muse's side panel judges (bridge.py), this file does the work on the laptop. It never
 submits or writes to anyone by itself: the submit tap is in remote/job_apply.py,
 and messages to people are in outreach.py, each behind your yes.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 from collections import Counter
@@ -24,7 +26,7 @@ from remote.job_apply import ApplyError, JobApply, applied, load
 
 from . import kit
 from .answers import read_reply
-from .bridge import Bridge
+from .bridge import Bridge, by_hand
 from .desk import ADDRESS, pay
 from .outreach import Outreach
 from .pipeline import TARGETS, hard_no, score
@@ -56,7 +58,7 @@ def is_live(url: str) -> bool:
 
 class JobAgent(Bridge, Outreach, JobApply):
     live = staticmethod(is_live)
-    WORDS = JobApply.WORDS | Outreach.WORDS | Bridge.WORDS | {"hunt", "go", "drop", "edit", "answers", "cards", "sent", "followups", "followed", "report"}
+    WORDS = JobApply.WORDS | Outreach.WORDS | Bridge.WORDS | {"hunt", "today", "prepare", "go", "drop", "edit", "answers", "cards", "sent", "followups", "followed", "report"}
 
     def _step(self, name: str, fn):
         return self.run.step(name, fn) if self.run else fn()
@@ -100,10 +102,53 @@ class JobAgent(Bridge, Outreach, JobApply):
             else:
                 good.append({**full, "score": score(full, self._taste(full))})
         if good:
-            self._to_muse(chat_id, good)        # it sees only what passed the rules, and can only take jobs away
-        return (f"Looked at {len(rows)} jobs. {len(good)} passed my rules and were judged."
+            self._to_muse(chat_id, good)        # it sees only what passed the rules, and only on your tap
+        return (f"Looked at {len(rows)} jobs. {len(good)} passed my rules and wait for Muse."
                 + ("\nLeft out: " + ", ".join(f"{n} {why}" for why, n in out.most_common(8)) if out else "")
                 + (f"\nNot read yet: {len(fresh) - READS}." if len(fresh) > READS else ""))
+
+    def _today(self, chat_id: int, _: str) -> None:
+        """ElevateU's own list for today, with the papers it wrote, read from the page you are signed in to."""
+        got = self._in_tab(lambda p: load(p, "/job/today?files=1", "/daily-queue", 100), 130)
+        self.bank.learn_from_elevateu(got.get("answers"))
+        out = []
+        for row in got["jobs"]:
+            job, draft, old = slim(row), row.get("draft") or {}, self.store.find(row)
+            if old and old["state"] in ("applied", "dropped"):
+                continue
+            if row.get("next") == "fill" and draft.get("resume_pdf") and not draft.get("stale"):
+                papers = self._elevateu_papers(job, draft)
+            elif old and not kit.stale(old.get("kit")) and not old["kit"].get("source"):
+                papers = old["kit"]             # written on this laptop, and still true
+            else:                               # no file is taken over, so none can be sent by mistake
+                papers = {"stale": draft.get("stale") or "; ".join(draft.get("problems") or ()) or "ElevateU has none ready"}
+            job = {**(old or {}), **job, "kit": papers}
+            n = self.store.save({**job, "score": score(job, self._taste(job))}, "carded")
+            why = kit.stale(papers)
+            out.append(f"{len(out) + 1}. {job['title']}\nCompany: {job['company']}\n{job.get('apply_url') or 'no link'}\n" + (
+                f"By hand: {by_hand(job).removeprefix('manual: ')}" if by_hand(job) else f"Papers: Prepare again, {why.rstrip('.')}\n/prepare_{n}" if why else f"Papers: fresh\n/go_{n}"))
+        self._send(chat_id, f"ElevateU today: {len(out)} open job(s).\n\n" + "\n\n".join(out) if out else "ElevateU has no open jobs for today.")
+
+    @staticmethod
+    def _elevateu_papers(job: dict, draft: dict) -> dict:
+        folder = kit.OUT / (re.sub(r"[^\w-]", "_", str(job["id"]))[:50] + "_elevateu")
+        folder.mkdir(parents=True, exist_ok=True)
+        papers = {"folder": str(folder), "letter": "", "letter_text": draft.get("cover_letter") or "", "template": 0, "source": "ElevateU"}
+        for name, file, data in (("resume", "resume.pdf", draft["resume_pdf"]), ("letter", "cover_letter.pdf", draft.get("cover_letter_pdf"))):
+            if data:
+                (folder / file).write_bytes(base64.b64decode(data))
+                papers[name] = str(folder / file)
+        return papers
+
+    def _prepare(self, chat_id: int, number: str) -> None:
+        """New papers from your facts as they are now: free, no model."""
+        job = self._card_job(number)
+        full = self._read(job)                  # also proves that ElevateU is signed in
+        if full.pop("applied") or job["state"] == "applied":
+            raise ApplyError(f"You already applied to {job['title']} at {job['company']}.")
+        full["score"] = score(full, self._taste(full))
+        full["kit"] = kit.build(self.mind, full, self.store.note("layout") or 0)
+        self.card(chat_id, {**full, "n": self.store.save(full, "carded")})
 
     def _read(self, job: dict) -> dict:
         work = self._in_tab(lambda p: load(p, f"/job/{job['id']}", "/workspace"))
@@ -112,15 +157,17 @@ class JobAgent(Bridge, Outreach, JobApply):
 
     # ---------------------------------------------------------------- the card
     def card(self, chat_id: int, job: dict) -> None:
-        n, s = job["n"], job["score"]
-        self._file(chat_id, job["kit"]["resume"], f"Resume for {job['company']}")
-        self._file(chat_id, job["kit"]["letter"], f"Cover letter for {job['company']}")
+        n, s, old = job["n"], job["score"], kit.stale(job["kit"])
+        if not old:
+            self._file(chat_id, job["kit"]["resume"], f"Resume for {job['company']}")
+            if job["kit"]["letter"]:
+                self._file(chat_id, job["kit"]["letter"], f"Cover letter for {job['company']}")
         self._send(chat_id, (
             f"💼 {job['title']}\n{job['company']} · {job.get('location') or 'location not given'}\n\n"
             f"Match {s['total']}/100 ({', '.join(s['stack'][:6]) or 'no stack match'})\nPay: {pay(job)}\nSponsorship: {s['evidence']}\n"
-            + (f"Why: {job['why']}\n" if job.get("why") else "") + f"Resume: layout {job['kit']['template']}\n"
+            + (f"Why: {job['why']}\n" if job.get("why") else "") + (f"⚠ Prepare again: {old}\n" if old else f"Resume: {'from ElevateU' if job['kit'].get('source') else 'layout %s' % job['kit']['template']}\n")
             + (f"Muse on sponsorship: {job['sponsors']}\n" if job.get("sponsors") else "") + ("Apply by hand: this site can't be filled for you.\n" if job.get("autofill") == "blocked" else "") + f"\n{job['apply_url']}"),
-            buttons=[("Apply", f"/go_{n}"), ("Skip", f"/drop_{n}"), ("Edit", f"/edit_{n}"), ("I applied myself", f"/applied_{n}")])
+            buttons=[("Prepare again", f"/prepare_{n}") if old else ("Apply", f"/go_{n}"), ("Skip", f"/drop_{n}"), ("Edit", f"/edit_{n}"), ("I applied myself", f"/applied_{n}")])
 
     def _card_job(self, number: str) -> dict:
         job = self.store.job(int(number)) if number.isdigit() else None
@@ -132,8 +179,9 @@ class JobAgent(Bridge, Outreach, JobApply):
         job = self._card_job(number)
         if job["state"] == "applied":
             raise ApplyError(f"You already applied to {job['title']} at {job['company']}.")
-        self._send(chat_id, f"Filling the form for {job['title']} at {job['company']}.")
-        self._fill_form(chat_id, job)
+        if self._papers_ok(chat_id, job):
+            self._send(chat_id, f"Filling the form for {job['title']} at {job['company']}.")
+            self._fill_form(chat_id, job)
 
     def _drop(self, chat_id: int, number: str) -> None:
         job = self._card_job(number)
@@ -148,7 +196,9 @@ class JobAgent(Bridge, Outreach, JobApply):
                 f"/edit_{number} resume 2   plain, for tracking systems\n/edit_{number} resume 3   impact first\n"
                 f"/edit_{number} make the letter shorter"))
         layout = re.fullmatch(r"(?:resume|layout|template)\s*([123])", wish, re.I)
-        old = job["kit"]
+        old = job.get("kit") or {}
+        if why := kit.stale(old):
+            raise ApplyError(f"The papers for {job['title']} at {job['company']} can't be edited, {why.rstrip('.')}. /prepare_{number} writes new ones first.")
         if layout:
             self.store.note("layout", int(layout[1]))       # your choice holds for the next cards too
         job["kit"] = kit.build(self.mind, job, int(layout[1]), old["letter_text"]) if layout else \
@@ -169,7 +219,7 @@ class JobAgent(Bridge, Outreach, JobApply):
             self.bank.remember(asked[i]["label"], value, asked[i]["options"], job["company"])
         self.store.note("asked", {"job": job, "questions": [q for i, q in enumerate(asked) if i not in got]})
         kept = self._save_to_elevateu([{"label": asked[i]["label"], "value": v, "options": asked[i]["options"]} for i, v in got.items()])
-        self._send(chat_id, "Saved: " + "; ".join(f"{asked[i]['label'].rstrip('* ')[:40]} = {v}" for i, v in got.items())
+        self._send(chat_id, f"Saved for {job['title']} at {job['company']}: " + "; ".join(f"{asked[i]['label'].rstrip('* ')[:40]} = {v}" for i, v in got.items())
                    + ("" if kept else "\n(Saved on this laptop only: ElevateU did not take them.)"))
         self._fill_form(chat_id, job)
 
@@ -211,7 +261,8 @@ class JobAgent(Bridge, Outreach, JobApply):
         if len(lines) == 1:
             lines.append("Nothing new. /hunt looks now.")
         if (self.store.note("asked") or {}).get("questions"):
-            lines.append("❓ Questions for a form are still open.")
+            job = self.store.note("asked")["job"]
+            lines.append(f"❓ Questions are still open for {job['title']} at {job['company']}.")
         if due := self.follow_ups():
             lines.append(due)
         lines += [said for extra in self.report_lines if (said := extra())]

@@ -1,20 +1,17 @@
 """
 The bridge between the hunt and Muse.
 
-The rules in code leave out what can't be filled, Muse judges the rest in one
-question over its API (about half a cent, inside the money limits), and the best
-become cards. When Muse is out of reach the best matches become cards by score,
-and say so: a hunt never hangs on a browser tab.
-
-The free way stays, but nothing depends on it: /muse ask opens this chat in
-Telegram Web and lets the Muse extension's side panel read it and answer in it.
+The rules in code leave out what can't be filled. The rest is posted in this chat,
+and the Muse extension's side panel in HoloDesk's Chrome reads it in Telegram Web
+and answers there. That is free: no paid model is called here, Muse gets no bot
+token, and meta.ai is never opened. Until Muse answers, the jobs wait.
 
     data/bridge/inbox.json    the jobs, for Muse to judge
     data/bridge/outbox.json   its decision: {"hunt": "...", "decisions": [{"id", "decision", "sponsorship", "why"}]}
     data/bridge/log.jsonl     every job and why it became a card or not
 
-    /muse        ask Muse again about jobs that wait      /muse read   take a decision from a saved outbox.json
-    /muse ask    your yes: the side panel does it          /muse end    take the tab back
+    /muse        your yes: the side panel judges what waits   /muse read   take a decision from a saved outbox.json
+    /muse ask    the same for a hunt that is already posted    /muse end    take the tab back
 
 In that tab Muse acts as you: its taps and yours look the same to this bot. So
 while it has the tab, the chat takes its decision and nothing else (shut()), and
@@ -38,7 +35,7 @@ from brain.memory import redact
 from remote.code_bridge import _PRIVATE_ENV
 from remote.job_apply import ApplyError
 
-from . import kit, muse
+from . import kit
 from .store import DATA
 
 logger = logging.getLogger(__name__)
@@ -71,15 +68,15 @@ _NEEDS = re.compile(r"(requirement|qualification|what (?:you|we)(?:'|’)?(?:ll|
 def gist(description: str) -> str:
     """The start of a posting and the part with what they ask for: the rest is about the company."""
     text = redact(" ".join((description or "").split()))
-    m = _NEEDS.search(text, 300)
-    return text[:300] + " ... " + text[m.start():m.start() + 1300] if m else text[:1600]
+    m = _NEEDS.search(text, 100)
+    return text[:100] + " ... " + text[m.start():m.start() + 345] if m else text[:450]
 
 
 def inbox(hunt: str, me: dict, jobs: list[dict]) -> dict:
     """Only these fields are shown to Muse: no name, contact, link or login."""
     return {"hunt": hunt, "made": f"{datetime.now():%Y-%m-%d %H:%M}", "person": {k: me[k] for k in ("headline", "graduates", "opt_start", "skills")}, "jobs": [
         {"id": str(j["n"]), "title": j["title"], "company": j["company"], "location": j.get("location") or "", "direct_form": not by_hand(j),
-         "sponsorship_record": j["score"]["evidence"], "posting": redact(" ".join((j.get("description") or "").split()))[:450]} for j in jobs]}
+         "sponsorship_record": j["score"]["evidence"], "posting": gist(j.get("description"))} for j in jobs]}
 
 
 def messages(box: dict) -> list[str]:
@@ -166,7 +163,7 @@ def ask(page, bot: int, hunt: str) -> None:
                 if (b := f.locator('textarea[aria-label="Message"], textarea[placeholder="Message"]')).count()), None)
     if box is None:
         raise ApplyError("Muse's side panel is not open in HoloDesk's Chrome. On the laptop click the Muse icon there, then tap Ask Muse again.")
-    if box.first.input_value().strip():
+    if box.first.input_value().strip() and not box.first.input_value().startswith(_ASK[:40]):      # its own question, left by a slow moment, is not your draft
         raise ApplyError("There is an unsent message in Muse's panel. Send or delete it, then tap Ask Muse again.")
     tab = next((t for t in page.context.pages if t.url.startswith(TELEGRAM)), None) or page.context.new_page()
     tab.goto("about:blank")                 # a second Telegram tab puts the first to sleep until it loads anew
@@ -178,9 +175,9 @@ def ask(page, bot: int, hunt: str) -> None:
     else:
         raise ApplyError("Telegram Web in HoloDesk's Chrome does not show this chat. Sign in there once with your phone, then tap Ask Muse again.")
     tab.bring_to_front()
-    box.first.fill(_ASK % (hunt, hunt), timeout=5000)
-    box.first.press("Enter")
-    for _ in range(10):
+    box.first.fill(_ASK % (hunt, hunt), timeout=30000)      # the panel needs a while to wake up when memory is short
+    box.first.press("Enter", timeout=30000)
+    for _ in range(30):
         tab.wait_for_timeout(500)
         if not box.first.input_value().strip():
             return
@@ -204,33 +201,21 @@ class Bridge:
     bot = None                              # set by the Telegram bridge: returns the bot's own id
 
     def _to_muse(self, chat_id: int, jobs: list[dict]) -> None:
-        """The end of a hunt: inbox written, Muse asked, cards sent."""
+        """The end of a hunt: inbox written, jobs posted in the chat, where Muse's panel reads them."""
         def write() -> None:
             hunt = secrets.token_hex(5)
             _save("inbox.json", inbox(hunt, kit.master(), [{**j, "n": self.store.save(j, "review")} for j in jobs]))
             self.store.note("muse", {"hunt": hunt, "at": time.time(), "state": "waiting"})
         self._step("jobs for Muse", write)
-        box = self._box()
-
-        def think() -> dict:
-            direct = {**box, "jobs": [{**j, "posting": gist(self.store.job(int(j["id"])).get("description"))} for j in box["jobs"] if j["direct_form"]]}
-            return decision(json.dumps({**muse.judge(self.mind, direct), "hunt": box["hunt"]}), box) if direct["jobs"] else {}
-        got = self._step("Muse judges", think)
-        by = "Muse"
-        if not got:
-            by = "my own match score, because Muse could not be reached"
-            best = sorted((j for n in box["jobs"] if n["direct_form"] and (j := self.store.job(int(n["id"])))), key=lambda j: -j["score"]["total"])[:CARDS]
-            got = {str(j["n"]): {"decision": "applicable", "sponsorship": "unknown", "why": "Picked by match score. Muse has not seen it."} for j in best}
-        self._step("cards", lambda: self._decided(chat_id, self.store.note("muse"), by, got, others_wait=by != "Muse"))
+        self._step("posting the jobs", lambda: self._post(chat_id))
 
     def _box(self) -> dict:
         return json.loads((DIR / "inbox.json").read_text(encoding="utf-8"))
 
-    def _post(self, chat_id: int, note: dict) -> None:
+    def _post(self, chat_id: int) -> None:
         for text in messages(self._box()):
             self._send(chat_id, text)
-        self.store.note("muse", {**note, "posted": True})
-        self._send(chat_id, "Ask Muse opens this chat in Telegram Web on the laptop and lets Muse's side panel read it. Muse sees what is in this chat. Until it answers, "
+        self._send(chat_id, "Free: Ask Muse opens this chat in Telegram Web on the laptop and lets Muse's side panel read it. Muse sees what is in this chat. Until it answers, "
                             f"{MUSE_SEC // 60} minutes at most, I take only its decision from here, so it can't approve anything for you.", buttons=[("Ask Muse", "/muse ask")])
 
     def _muse(self, chat_id: int, _: str) -> None:
@@ -241,17 +226,16 @@ class Bridge:
             if not reading:
                 return self._send(chat_id, "Muse does not have the tab.")
             self._take_back(note)
-            return self._send(chat_id, "I took the Telegram tab back. Muse gave no decision. Its side panel on the laptop may be asking you something.", buttons=[("Ask Muse", "/muse ask")])
+            return self._send(chat_id, "I took the Telegram tab back. Muse gave no decision. Look at its side panel on the laptop: it may wait for you to allow web.telegram.org.", buttons=[("Ask Muse", "/muse ask")])
         if reading and what in ("", "ask"):
             raise ApplyError("Muse is reading the jobs now. /muse end takes the tab back.")
         if not what:
             if not (jobs := self.store.jobs("review")[:JOBS]):
                 raise ApplyError("No jobs wait for Muse. /hunt finds new ones.")
-            return self._to_muse(chat_id, jobs)
+            self._to_muse(chat_id, jobs)
+            what, note = "ask", self.store.note("muse")         # you asked for Muse, so no second tap
         if note.get("state") not in ("waiting", "asked"):
             raise ApplyError("Muse has nothing to decide. /muse shows it the jobs that still wait, /hunt finds new ones.")
-        if what == "ask" and not note.get("posted"):        # the panel reads the jobs in the chat
-            return self._post(chat_id, note)
         if what == "ask":
             bot, note = self.bot(), {**note, "state": "asked", "asked": time.time()}
             self.store.note("muse", note)       # shut first, then let Muse in
@@ -260,7 +244,7 @@ class Bridge:
             except Exception:
                 self._take_back(note)
                 raise
-            return self._send(chat_id, "🧠 Muse is reading the jobs. /muse end takes the tab back, /stop always works.")
+            return self._send(chat_id, "🧠 Muse has the jobs. If its panel on the laptop asks to allow web.telegram.org, only you can tap Allow there. /muse end takes the tab back, /stop always works.")
         box = self._box()
         got = next((d for text in ([said] if what == "said" else _dropped(note["at"])) if (d := decision(text, box))), None)
         if not got:
@@ -274,15 +258,12 @@ class Bridge:
         self.store.note("muse", note := {**note, "state": "waiting", "closed": time.time()})
         return note
 
-    def _decided(self, chat_id: int, note: dict, by: str, got: dict, others_wait: bool = False) -> None:
-        if not others_wait:                 # that file is Muse's word; a pick by score must not look like it
-            _save("outbox.json", {"hunt": note["hunt"], "by": by, "decisions": [{"id": i, **v} for i, v in got.items()]})
+    def _decided(self, chat_id: int, note: dict, by: str, got: dict) -> None:
+        _save("outbox.json", {"hunt": note["hunt"], "by": by, "decisions": [{"id": i, **v} for i, v in got.items()]})
         good, left = [], []
         for number in [j["id"] for j in self._box()["jobs"]]:
             job, said = self._card_job(number), got.get(number) or {}
             if job["state"] != "review":        # decided before a restart, or you dealt with it yourself
-                continue
-            if others_wait and not said and not by_hand(job):
                 continue
             why = by_hand(job) or ("Muse gave no answer for it" if not said else "no sponsorship" if said["sponsorship"] == "no" else
                                    "" if said["decision"] == "applicable" else said["decision"])
@@ -300,9 +281,7 @@ class Bridge:
         for job in good[:CARDS]:
             job["kit"] = kit.build(self.mind, job, self.store.note("layout") or 0)
             self.card(chat_id, {**job, "n": self.store.save(job, "carded")})
-        waiting = sum(self._card_job(j["id"])["state"] == "review" for j in self._box()["jobs"]) - max(0, len(good) - CARDS)
-        self.store.note("muse", {**note, "state": "waiting" if others_wait and waiting else "done"})
-        self._send(chat_id, f"🧠 Decided by {by}: {min(len(good), CARDS)} card(s) for you."
-                   + (f" {waiting} more wait for Muse: /muse asks it again." if waiting else "")
+        self.store.note("muse", {**note, "state": "done"})
+        self._send(chat_id, f"🧠 Decided by Muse ({by}): {min(len(good), CARDS)} card(s) for you."
                    + (f" {len(good) - CARDS} more are good and come back in the next hunt." if len(good) > CARDS else "")
                    + ("\n\nSkipped:\n" + "\n".join(left) if left else ""))

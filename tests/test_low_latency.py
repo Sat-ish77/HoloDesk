@@ -256,9 +256,10 @@ def test_old_form_tabs_are_closed_only_on_your_tap_and_only_those_shown(monkeypa
     closed, sent = [], []
     monkeypatch.setattr(ja, "open_tabs", lambda: tabs)
     monkeypatch.setattr(ja, "close_tab", closed.append)
+    monkeypatch.setattr(ja, "read_tab", lambda tab: [])
     jobs = ja.JobApply(make_engine([])[0], lambda c, t, buttons=(): sent.append((t, buttons)), None, on_page=lambda job: job(None))
     jobs.handle(1, "/tabs")
-    assert closed == [] and "X" in sent[-1][0] and "Mail" not in sent[-1][0] and sent[-1][1] == [("Close them", "/tabs close")]
+    assert closed == [] and "Company: X" in sent[-1][0] and sent[-1][1] == [("Close the 1 inactive", "/tabs close")]
     tabs.append({"id": "c", "url": "https://jobs.lever.co/x/2/apply", "title": "New"})
     jobs.handle(1, "/tabs close")
     assert closed == ["a"]

@@ -17,6 +17,13 @@ def own_meter(monkeypatch):
     monkeypatch.setattr(budget, "_meter", budget.Meter(":memory:"))
 
 
+@pytest.fixture
+def allowed(monkeypatch):
+    """As if you had tapped Allow for every task: for tests about what comes after that tap."""
+    from brain import budget
+    monkeypatch.setattr(budget.Meter, "allowed", lambda self, model: True)
+
+
 @pytest.fixture(autouse=True)
 def own_bridge(tmp_path, monkeypatch):
     """Tests never touch the real bridge folder or Downloads."""

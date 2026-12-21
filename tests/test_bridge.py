@@ -52,11 +52,7 @@ def hunted(chromium, monkeypatch):
     agent._on_page = lambda fn, seconds=60: fn(look.page)
     agent._read = lambda job: {**job, "description": "RAG agents in Python. token: abcd1234", "applied": False}
     agent.live = lambda url: True
-    monkeypatch.setattr(bridge, "CARDS", 0)         # Muse out of reach and no cards by score: all wait, for the side panel tests
     look.said = agent.handle(1, "/hunt")
-    monkeypatch.setattr(bridge, "CARDS", 3)
-    look.sent.clear()
-    agent.handle(1, "/muse ask")                    # the panel is optional: its first tap posts the jobs
     look.tabs = lambda: [t.url for t in look.context.pages if "telegram" in t.url]
     yield look
     look.context.close()
@@ -87,6 +83,13 @@ def test_your_yes_opens_telegram_web_and_asks_the_side_panel(hunted):
     assert bridge.shut(hunted.agent.store) and len(hunted.posted) == 1
     hunted.agent.handle(1, "/muse ask")
     assert len(hunted.posted) == 1 and "reading the jobs now" in hunted.sent[-1][0]
+
+
+def test_its_own_question_left_in_the_panel_is_replaced(hunted):
+    hunted.draft = bridge._ASK % ("old", "old")
+    hunted.page.reload()
+    hunted.agent.handle(1, "/muse ask")
+    assert len(hunted.posted) == 1 and hunted.agent._box()["hunt"] in hunted.posted[0]
 
 
 def test_only_applicable_jobs_on_the_employers_form_become_cards(hunted):
@@ -176,15 +179,14 @@ def test_a_saved_file_is_read_by_itself_and_only_for_this_hunt(hunted):
 
 def test_muse_shows_the_jobs_that_still_wait(hunted):
     before = hunted.agent._box()
-    hunted.agent.handle(1, "/muse")
+    hunted.agent.handle(1, "/muse")                 # your one word: posted anew, and the side panel is asked at once
     now = hunted.agent._box()
-    assert now["hunt"] != before["hunt"] and sorted(j["company"] for j in now["jobs"]) == sorted(j["company"] for j in before["jobs"] if j["company"] != "Board")     # ruled out already
-    # Muse is out of reach here: three cards by score, said openly, the aggregator never, the rest waits.
-    made = [t for t, b in hunted.sent if "Apply" in b]
-    assert len(made) == 3 and all("Muse has not seen it" in t for t in made) and "Board" not in cards(hunted)
-    assert "Muse could not be reached" in hunted.sent[-1][0] and "2 more wait for Muse" in hunted.sent[-1][0]
+    assert now["hunt"] != before["hunt"] and sorted(j["company"] for j in now["jobs"]) == sorted(j["company"] for j in before["jobs"])
+    assert len(hunted.posted) == 1 and now["hunt"] in hunted.posted[0] and cards(hunted) == []
     hunted.agent.handle(1, "/muse said " + answer(hunted.agent, before["hunt"]))                # an answer to the old question
-    assert len(cards(hunted)) == 3 and "could not read" in hunted.sent[-1][0]
+    assert cards(hunted) == [] and "could not read" in hunted.sent[-1][0]
+    hunted.agent.handle(1, "/muse said " + answer(hunted.agent))
+    assert cards(hunted) == ["Good"]
 
 
 def test_muse_is_shown_no_secret_and_no_contact(hunted, monkeypatch):

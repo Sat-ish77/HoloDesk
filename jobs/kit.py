@@ -19,6 +19,8 @@ import re
 import shutil
 from pathlib import Path
 
+from brain.budget import NeedsYes
+
 from .pipeline import STACK, matched
 from .store import DATA
 
@@ -50,6 +52,21 @@ def saved_fact(name: str) -> str:
              "linkedin": re.search(r"(?:https?://)?(?:www\.)?linkedin\.com/\S+", contact), "github": re.search(r"(?:https?://)?github\.com/\S+", contact)}
     key = next((k for k in found if name.startswith(k)), "")
     return found[key][0] if key and found[key] else {"name": me["name"], "full name": me["name"], "school": me.get("school", ""), "city": contact.partition(" | ")[0]}.get(name, "")
+
+
+def stale(papers: dict | None) -> str:
+    """Why these papers must not go to an employer, or ''."""
+    if not papers:
+        return "there are none yet"
+    if papers.get("stale"):
+        return papers["stale"]
+    files = [Path(papers[k]) for k in ("resume", "letter") if papers.get(k)]
+    if not files or not all(f.is_file() for f in files):
+        return "the files are gone"
+    written = files[0].stat().st_mtime
+    if any(p.is_file() and p.stat().st_mtime > written for p in (RESUMES / "master.json", RESUMES / "master.pdf")):
+        return "your resume or your facts changed after they were written"
+    return ""
 
 
 def _hits(text: str, stack: list[str]) -> int:
@@ -195,6 +212,11 @@ def letter(backend, job: dict, wish: str = "") -> str:
     for _ in range(2):
         try:
             text = backend.chat(ask, max_tokens=3000).content.strip()
+        except NeedsYes as e:
+            if wish:
+                e.why = "you asked for a change to the letter that only an AI can write"
+                raise
+            break
         except Exception:
             break
         if not (wrong := check_letter(text, me, job)):

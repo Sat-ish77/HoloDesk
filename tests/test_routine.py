@@ -49,7 +49,7 @@ def test_the_limits_are_in_the_code_and_env_can_only_lower_them(monkeypatch):
     assert budget.Meter(":memory:").day_usd == 0.05
 
 
-def test_a_task_a_day_and_the_approved_dollar_stop_before_the_call(monkeypatch):
+def test_a_task_a_day_and_the_approved_dollar_stop_before_the_call(monkeypatch, allowed):
     m, http, llm = paid(monkeypatch)
     spent, bodies = lambda: m._sum("1=1")[1], http.bodies
     m.task, m.title = "1:1", "mail Asha"
@@ -89,7 +89,7 @@ def test_the_month_stops_even_on_an_approved_day(monkeypatch):
     assert not http.bodies
 
 
-def test_warning_at_80_percent_and_the_stop_each_reach_the_phone_once(monkeypatch):
+def test_warning_at_80_percent_and_the_stop_each_reach_the_phone_once(monkeypatch, allowed):
     m, http, llm = paid(monkeypatch)
     for i in range(5):
         m.task = str(i)
@@ -104,7 +104,7 @@ def test_warning_at_80_percent_and_the_stop_each_reach_the_phone_once(monkeypatc
     assert len(told) == 2 and "92% of this day" in told[0] and told[1].startswith("🔴 The AI is stopped for this day")
 
 
-def test_two_calls_at_the_same_moment_cannot_book_the_same_cents(monkeypatch, tmp_path):
+def test_two_calls_at_the_same_moment_cannot_book_the_same_cents(monkeypatch, tmp_path, allowed):
     """The overlay and the daemon are two programs on one file."""
     meters, won = [budget.Meter(tmp_path / "u.db") for _ in range(2)], []
 
@@ -121,7 +121,7 @@ def test_two_calls_at_the_same_moment_cannot_book_the_same_cents(monkeypatch, tm
     assert len(won) == 2 and meters[0]._sum("1=1")[1] == 0.18        # a third would make 27 cents
 
 
-def test_a_refused_call_is_free_and_an_unanswered_one_is_not(monkeypatch):
+def test_a_refused_call_is_free_and_an_unanswered_one_is_not(monkeypatch, allowed):
     class Bad(Http):
         def post(self, url, **more):
             if self.what == "400":
@@ -154,7 +154,7 @@ def test_the_other_paid_clients_go_through_the_same_meter(monkeypatch):
     assert sent == []
 
 
-def test_cost_command_and_only_your_tap_lifts_the_day(monkeypatch):
+def test_cost_command_and_only_your_tap_lifts_the_day(monkeypatch, allowed):
     from remote.telegram_bridge import TelegramBridge
     m, http, llm = paid(monkeypatch)
     with m.billing("7:1", "mail Asha"):
@@ -181,7 +181,7 @@ def test_a_task_over_its_limit_ends_with_a_plain_message():
     assert reply.text == "I stopped this task: limit" and not reply.transient and len(log) == 1
 
 
-def test_the_small_model_works_and_the_strong_one_only_replans(monkeypatch):
+def test_the_small_model_works_and_the_strong_one_only_replans(monkeypatch, allowed):
     m = budget.Meter(":memory:")
     monkeypatch.setattr(budget, "_meter", m)
     script = [call("system_status"), call("broken"), call("open_app", name="a"), call("broken", again=1), call("open_app", name="b"), call("open_app", name="c"), say("Done.")]

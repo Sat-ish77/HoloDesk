@@ -1,10 +1,10 @@
 """
-Muse, Meta's model, is the brain for job work: which jobs fit, the letters, the
-form answers, who to write to and what to say. It only decides and writes.
+Muse's paid API, used only after your tap for one task (brain/budget.py). Without
+the tap everything here and in kit.py and answers.py returns the free version:
+the plain letter and notes, saved facts on forms, and a question for the rest.
+Which jobs fit is not asked here at all: bridge.py asks Muse's side panel.
 
-The rules in code stand above it: it can drop a job the filters let through but
-never bring one back, and nothing it writes is used before a check. Without its
-key, or with no money left, everything here returns the plain version.
+It only writes, and nothing it writes is used before a check.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import json
 import logging
 import os
 
-from brain.budget import OverBudget
+from brain.budget import NeedsYes, OverBudget
 from brain.llm import LLMBackend, LLMError, OpenAICompatibleBackend
 
 from . import people
@@ -33,7 +33,7 @@ def mind() -> LLMBackend:
     return OpenAICompatibleBackend("https://api.meta.ai/v1", key, MODEL, timeout_sec=90, attempts=2) if key else _Nobody()
 
 
-def _ask(backend, system: str, data: dict, max_tokens: int) -> dict:
+def _ask(backend, system: str, data: dict, max_tokens: int, wished: str = "") -> dict:
     """The JSON it answered with, or {}."""
     try:
         out = backend.chat([{"role": "system", "content": system + _DATA + " Reply with only a JSON object."},
@@ -41,6 +41,9 @@ def _ask(backend, system: str, data: dict, max_tokens: int) -> dict:
         got = json.loads(out[out.index("{"):out.rindex("}") + 1])
         return got if isinstance(got, dict) else {}
     except (LLMError, OverBudget, ValueError) as e:
+        if wished and isinstance(e, NeedsYes):
+            e.why = wished
+            raise
         logger.info("Muse did not decide: %s", e)
         return {}
 
@@ -48,14 +51,6 @@ def _ask(backend, system: str, data: dict, max_tokens: int) -> dict:
 def _rows(got: dict, name: str) -> list[dict]:
     rows = got.get(name)
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-
-
-def judge(backend, box: dict) -> dict:
-    """The bridge's inbox judged directly: {'decisions': [...]}, or {} when Muse is out of reach."""
-    return _ask(backend, (
-        "You judge jobs for one person. For every job choose a decision: applicable (someone with these facts has a fair chance) or skip (it clearly asks for more than they "
-        "have, does not fit, or rules out visa sponsorship). When unsure choose applicable and say the doubt in why: the person decides. Also give a sponsorship: offers, likely, unknown or no. Answer {\"decisions\": [{\"id\": \"...\", \"decision\": \"...\", "
-        "\"sponsorship\": \"...\", \"why\": \"one short plain sentence\"}]}. Use only the facts and the postings."), {"person": box["person"], "jobs": box["jobs"]}, 2500)
 
 
 _NOTE = (f"A note is under {people.NOTE_CHARS} characters, best near 220. It starts with \"Hi <first name>,\", names the company, says one true thing the person built "
@@ -99,6 +94,6 @@ def reword(backend, me: dict, job: dict, person: dict, wish: str) -> str:
     """The note changed as asked, or '' when that did not work."""
     got = _ask(backend, "Change this note the way the person asks. Answer {\"note\": \"...\"}. " + _NOTE,
                {**_facts(me, job), "to": {"name": person["name"], "headline": person["about"], "school_confirmed": bool(person.get("school"))},
-                "note": person["note"], "change": wish[:300]}, 1200)
+                "note": person["note"], "change": wish[:300]}, 1200, wished="you asked for a change to the note that only an AI can write")
     note = str(got.get("note") or "").strip()
     return "" if people.check_note(note, me, job, person) else note
