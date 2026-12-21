@@ -167,7 +167,7 @@ def test_cost_command_and_only_your_tap_lifts_the_day(monkeypatch):
     def says(user, text):
         bridge.handle_update({"update_id": 1, "message": {"chat": {"id": user, "type": "private"}, "from": {"id": user}, "text": text, "date": datetime.now().timestamp()}})
     says(7, "/cost")
-    assert "AI today: $0.0457 of $0.25" in sent[0][0] and "$0.0457  mail Asha (1 call)" in sent[0][0] and "gpt-5.4-mini" in sent[0][0]
+    assert "AI today: $0.0457 of $0.25, $0.20 left" in sent[0][0] and "$0.0457  mail Asha: 1 call to gpt-5.4-mini, " in sent[0][0] and "tokens read" in sent[0][0]
     assert sent[0][1] == [("Allow up to $1.00 today", "/cost_more")]
     says(8, "/cost_more")
     assert m.day_limit() == 0.25

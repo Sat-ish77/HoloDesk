@@ -62,6 +62,13 @@ class CloudSTT:
             self._session = requests.Session()
         return self._session
 
+    def connect(self) -> None:
+        """Opens the line before the first word: the first request otherwise takes 1.5 s longer."""
+        try:
+            self._http().get(f"{self.base_url}/models", headers={"Authorization": f"Bearer {self.api_key}"}, timeout=8)
+        except Exception:
+            pass
+
     def _post(self, audio: bytes, filename: str, language: str | None) -> dict:
         data = {"model": self.model, "response_format": "verbose_json", "temperature": "0",
                 "prompt": _prompt()}

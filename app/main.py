@@ -45,6 +45,7 @@ import speech_recognition as sr
 import pyttsx3
 import threading
 from faster_whisper import WhisperModel
+import io
 import tempfile
 import wave
 import pyautogui
@@ -92,6 +93,7 @@ except Exception:
     _RAPIDFUZZ_AVAILABLE = False
 from core.camera_thread import CameraThread
 from core.vision_thread import VisionThread
+from service import live
 from speech.wake import is_wake
 from vision.hand_control import HandControl
 
@@ -277,6 +279,7 @@ HOLODESK_INPUT_GAIN = float(os.getenv("HOLODESK_INPUT_GAIN", "1.0"))
 HOLODESK_AUTO_GAIN = os.getenv("HOLODESK_AUTO_GAIN", "1").strip() == "1"
 HOLODESK_AUTO_GAIN_TARGET_RMS = int(os.getenv("HOLODESK_AUTO_GAIN_TARGET_RMS", "220"))
 
+live_line = ""
 voice_ui_state = "IDLE"   # IDLE | WAKE | LISTENING | PROCESSING | SPEAKING | UNAVAILABLE
 audio_level = 0.0
 last_exchange = ""
@@ -640,6 +643,8 @@ class VoiceAssistantThread(threading.Thread):
         # Mic sensitivity is highly variable across devices; allow env overrides.
         start_threshold = HOLODESK_VAD_START_THRESHOLD
         voiced_threshold = start_threshold + HOLODESK_VAD_VOICED_DELTA  # "definitely human speech" floor
+        listener = self._listener(source, silence_ms, chunk_ms)
+        self._heard_text = ""
         while time.time() - start < max_seconds:
             elapsed = time.time() - start
             if not started and elapsed > wait_for_speech_timeout:
@@ -663,6 +668,9 @@ class VoiceAssistantThread(threading.Thread):
                 rms_n += 1
                 if rms >= voiced_threshold:
                     voiced_chunks += 1
+            if listener and started and listener.tick(frames, silence_count):
+                self._heard_text = listener.text        # already read: no second transcription
+                break
             if started and silence_count >= silence_chunks_needed:
                 break
         self._speech_started_at = started_at   # read by the echo guard
@@ -720,6 +728,45 @@ class VoiceAssistantThread(threading.Thread):
             wf.setframerate(rate)
             wf.writeframes(audio_bytes)
         return temp_wav
+
+    def _listener(self, source, silence_ms, chunk_ms):
+        """Reads the sentence while it is being said. None without the hosted speech service: the
+        local model is too slow for that on this laptop."""
+        from brain import instant
+        from brain.policy import is_no, is_yes
+        from speech.listen import Listener
+        from speech.stt import CloudSTT
+        if not hasattr(self, "_cloud"):
+            self._cloud = CloudSTT()
+            if self._cloud.ready:
+                threading.Thread(target=self._cloud.connect, daemon=True).start()
+        if not self._cloud.ready or silence_ms < 1500:
+            return None
+        brain = getattr(orchestrator, "brain", None)
+
+        def transcribe(frames):
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(source.SAMPLE_WIDTH)
+                wf.setframerate(source.SAMPLE_RATE)
+                wf.writeframes(b"".join(frames))
+            return self._cloud.transcribe(buf.getvalue())["text"]
+
+        def known(text):
+            from agents.task_agent import APP_MAP
+            from brain.tools import desktop
+            text = self._strip_echo_prefix(text)
+            return bool(text) and (is_yes(text) or is_no(text) or self._is_exit_phrase(text) or bool(instant.control(text))
+                                   or instant.match(text, {**APP_MAP, **desktop.start_apps()}, desktop.front_title) is not None)
+
+        def hear(text):
+            if not self._strip_echo_prefix(text):
+                return
+            live.desk("heard", text)
+            if brain is not None and (ready := brain.hear(text)):
+                live.desk("preparing", ", ".join(ready))
+        return Listener(transcribe, known, hear, silence_ms, chunk_ms)
 
     def detect_wake_word(self, _unused=0):
         if self.force_wake.is_set():
@@ -977,7 +1024,7 @@ class VoiceAssistantThread(threading.Thread):
                     self.push_state("IDLE")
                     continue
                 try:
-                    text = self.transcribe_command(wav_path)
+                    text = self._heard_text or self.transcribe_command(wav_path)
                 finally:
                     if os.path.exists(wav_path):
                         os.unlink(wav_path)
@@ -1012,7 +1059,7 @@ class VoiceAssistantThread(threading.Thread):
 
                     self.push_state("PROCESSING")
                     try:
-                        followup_text = self.transcribe_command(followup_wav)
+                        followup_text = self._heard_text or self.transcribe_command(followup_wav)
                     finally:
                         if os.path.exists(followup_wav):
                             os.unlink(followup_wav)
@@ -1373,6 +1420,12 @@ while running :
     elif voice_ui_state == "UNAVAILABLE":
         unavailable = overlay_font.render("Voice unavailable", True, (255, 120, 120))
         screen.blit(unavailable, unavailable.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)))
+
+    # What HoloDesk is doing, in words. Read from the disk twice a second.
+    if frame_count % 15 == 0:
+        live_line = live.now()
+    if live_line:
+        screen.blit(small_overlay_font.render(live_line[:90].encode("latin-1", "replace").decode("latin-1"), True, (200, 230, 255)), (120, WINDOW_HEIGHT - 92))
 
     # ===== 4. SCREEN VISION STATUS (Step 7) =====
     if screen_status_timer > 0:

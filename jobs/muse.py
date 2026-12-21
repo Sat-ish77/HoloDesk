@@ -50,6 +50,14 @@ def _rows(got: dict, name: str) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
+def judge(backend, box: dict) -> dict:
+    """The bridge's inbox judged directly: {'decisions': [...]}, or {} when Muse is out of reach."""
+    return _ask(backend, (
+        "You judge jobs for one person. For every job choose a decision: applicable (someone with these facts has a fair chance) or skip (it clearly asks for more than they "
+        "have, does not fit, or rules out visa sponsorship). When unsure choose applicable and say the doubt in why: the person decides. Also give a sponsorship: offers, likely, unknown or no. Answer {\"decisions\": [{\"id\": \"...\", \"decision\": \"...\", "
+        "\"sponsorship\": \"...\", \"why\": \"one short plain sentence\"}]}. Use only the facts and the postings."), {"person": box["person"], "jobs": box["jobs"]}, 2500)
+
+
 _NOTE = (f"A note is under {people.NOTE_CHARS} characters, best near 220. It starts with \"Hi <first name>,\", names the company, says one true thing the person built "
          "that fits this role and asks one small question. Plain warm words, no dashes, no links, no flattery, no number that is not in the facts. "
          "Say \"I applied\" only when applied is true. Mention a shared school only when school_confirmed is true. ")

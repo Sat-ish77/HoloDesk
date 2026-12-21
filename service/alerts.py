@@ -158,6 +158,9 @@ class Alerts(threading.Thread):
                  f"CPU {s['cpu_percent']:.0f}%, memory {s['ram_percent']:.0f}%, disk {s['disk_free_gb']:.0f} GB free"]
         if "battery_percent" in s:
             lines.append(f"Battery {s['battery_percent']}%, " + ("charging" if s["plugged_in"] else "NOT plugged in"))
+        from brain.prepare import _heat
+        if warm := _heat[1]:
+            lines.append(f"Temperature {warm:.0f} °C" + (", too hot" if warm >= 92 else ""))
         lines.append("🔒 Locked: I can answer, but not click or type" if locked()
                      else f"Unlocked. In front: {s.get('active_window', 'nothing')[:60]}")
         lines.append(f"Mail and calendar: {self.google_note}")

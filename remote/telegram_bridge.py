@@ -27,14 +27,20 @@ import threading
 import time
 from pathlib import Path
 
+from brain import prepare
 from brain.budget import CEILING_USD, meter
 from brain.engine import _is_stop
+from brain.instant import control
 from brain.memory import redact_obj
+from brain.policy import is_yes
 from brain.tools.registry import ToolContext
 from remote.code_bridge import CodeBridge, CodexBridge
+from remote.prompt_watch import PromptWatch
 from jobs import bridge as muse_bridge
 from jobs.agent import JobAgent
 from jobs.store import Store
+from service import receipts
+from service.live import Live
 from service.night import Night
 from service.tasks import NORMAL, URGENT, Run, Tasks, Transient
 
@@ -43,6 +49,8 @@ logger = logging.getLogger(__name__)
 MAX_AGE_SEC = 120
 OUTAGE_SEC = 180       # one poll may take 65 s, so anything shorter is normal
 _CHUNK = 3900
+# Said to the task that runs right now. Everything else is a task of its own.
+_CHANGE = re.compile(r"(?:change (?:it|that|this)\b|no,|no wait\b|instead\b|actually,)", re.I)
 
 HELP = (
     "HoloDesk is listening. Just tell me what to do, in English or Nepali, by text or voice note.\n\n"
@@ -51,6 +59,11 @@ HELP = (
     "/ram         what uses memory, and what is safe to close\n"
     "/log         last actions I ran\n"
     "/tasks       what is running, waiting or blocked\n"
+    "/pause       hold the running task; /continue carries on, /skip leaves it\n"
+    "/change ...  tell the running task something new; other messages wait their turn\n"
+    "/receipt     what the last task did, with pictures\n"
+    "/watch       watch a Claude Code window you started\n"
+    "/tabs        old application forms still open on the laptop\n"
     "/stop        kill switch: refuse every action\n"
     "/resume      turn actions back on\n"
     "/call        I ring your phone and brief you\n"
@@ -155,6 +168,11 @@ class TelegramBridge(TelegramSender):
         self.job_apply = JobAgent(engine, self.send_message, self.send_photo, store=self.store, tasks=self.tasks, file=self.send_file)
         self.job_apply.bot = lambda: self.call("getMe")["id"]
         self.night = Night(self.store, halted=lambda: engine.policy.halted)
+        self.live = Live(self.call)
+        self.tasks.watch = self.live.show
+        self.watcher = PromptWatch(self.send_message, self.send_photo, halted=lambda: engine.policy.halted)
+        engine.on_leftover = lambda source, words: source == "telegram" and self.tasks.add(
+            "chat", words, {"text": words}, (self.tasks.running or {}).get("chat_id") or min(self.allowed_ids, default=0))
         self.job_apply.report_lines.append(lambda: "\n" + meter().report())
         # Let tools and monitors reach the phone.
         engine.notify = self.notify
@@ -252,6 +270,8 @@ class TelegramBridge(TelegramSender):
     def _said(self, chat_id: int, user_id: int, text: str, key: str) -> None:
         if not text:
             return self.send_message(chat_id, "I can read text and voice notes. Send one of those.")
+        if not text.startswith("/"):
+            text = control(text) or text        # "ss", "status", "pause": the same as the command
         command = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
         word, _, number = command[1:].partition("_")
 
@@ -268,6 +288,28 @@ class TelegramBridge(TelegramSender):
             return self.send_message(chat_id, f"{self.health()}\n\n{self.tasks.describe()}")
         if command == "/screenshot":
             threading.Thread(target=self._screenshot, args=(chat_id,), daemon=True).start()
+            return
+        if command == "/pause":
+            self._pause(True)
+            now = self.tasks.running
+            return self.send_message(chat_id, "⏸ Paused" + (f" #{now['id']} {now['title']}. It holds before its next step" if now else "") + ". /continue carries on.")
+        if command == "/continue":
+            was = self.tasks.paused.is_set()
+            self._pause(False)
+            return self.send_message(chat_id, "▶ Carrying on." if was else "Nothing was paused.\n\n" + self.tasks.describe())
+        if text == "/skip":                 # /skip_12 is the button under a form
+            now = self.tasks.running
+            self._stop_running()
+            return self.send_message(chat_id, f"⏭ Skipping #{now['id']} {now['title']}." if now else "Nothing is running.")
+        if command == "/change":
+            return self._change(chat_id, text[len(command):].strip())
+        if command == "/receipt":
+            rows = receipts.last(int(number) if number.isdigit() else 1)
+            for picture in rows[-1].get("proof", []) if rows else []:
+                self.send_photo(chat_id, picture)
+            return self.send_message(chat_id, "\n\n".join(map(receipts.text, rows)) or "No receipts yet.")
+        if command == "/watch":
+            threading.Thread(target=self.watcher.handle, args=(chat_id, text[len(command):]), daemon=True).start()
             return
         if command == "/tasks":
             return self.send_message(chat_id, self.tasks.describe())
@@ -286,6 +328,7 @@ class TelegramBridge(TelegramSender):
             self.engine.halt(f"telegram:{user_id}")
             for coder in self.coders.values():
                 coder.stop()
+            self._pause(False)
             parked = self.tasks.stop_all()
             return self.send_message(chat_id, "⛔ Halted. I will refuse every action until /resume."
                                      + (f" {parked} waiting task(s) will not start by themselves: /tasks." if parked else ""))
@@ -299,16 +342,16 @@ class TelegramBridge(TelegramSender):
                 self.send_message(chat_id, "That question is no longer open.")
             return
         if not command and _is_stop(text) and self.tasks.running:
-            self.engine.steer("stop")
-            self.tasks.stop_current()
-            return
+            return self._stop_running()
+        if _CHANGE.match(text) and (self.tasks.running or {}).get("kind") == "chat" and not self.engine.awaiting("telegram"):
+            return self._change(chat_id, text)
 
         if not command and re.match(r"\s*\d\s*[).:\-]?\s", text) and (self.store.note("asked") or {}).get("questions"):
             return self._queue(chat_id, "command", "/answers " + text, key, URGENT)
         if command:
             if not (self.job_apply.handles(command) or command in ("/status", "/ram", "/log", "/call", "/night")):
                 return self.send_message(chat_id, "Unknown command. /help lists what I understand.")
-            tap = word in ("submit", "skip", "drop", "write", "pass", "reword", "applied", "cards", "report", "followups", "muse")
+            tap = word in ("submit", "skip", "drop", "write", "pass", "reword", "applied", "cards", "report", "followups", "muse", "tabs")
             self._queue(chat_id, "command", command + text[len(command):], key, URGENT if tap else NORMAL)
         else:
             # Words answer an open question; otherwise they are a task of their own, never mixed into the running one.
@@ -318,7 +361,28 @@ class TelegramBridge(TelegramSender):
         busy = self.tasks.running
         number = self.tasks.add(kind, text, {"text": text}, chat_id, priority, key)
         if number and busy and priority != URGENT:
-            self.send_message(chat_id, f"⏳ Queued as #{number}, after #{busy['id']} {busy['title']}.")
+            self.send_message(chat_id, f"⏳ Queued as #{number}, place {self.tasks.place(number)}. Now: #{busy['id']} {busy['title']}.")
+        if number and kind == "chat":
+            prepare.warm(text, getattr(self.engine.backend, "connect", None))
+
+    def _pause(self, on: bool) -> None:
+        for flag in (self.engine.paused, self.tasks.paused):
+            flag.set() if on else flag.clear()
+        self.tasks._wake.set()
+
+    def _stop_running(self) -> None:
+        if self.tasks.stop_current():
+            self.engine.steer("stop")
+        self._pause(False)
+
+    def _change(self, chat_id: int, words: str) -> None:
+        now = self.tasks.running
+        if not now or now["kind"] != "chat":
+            return self.send_message(chat_id, "Nothing is running that I can change. Just tell me what to do.")
+        if not words:
+            return self.send_message(chat_id, "Say it like this: /change use the other file")
+        self.engine.steer(words)
+        self.send_message(chat_id, f"↪ Told #{now['id']}: {words[:200]}")
 
     def _screenshot(self, chat_id: int) -> None:
         try:
@@ -334,6 +398,7 @@ class TelegramBridge(TelegramSender):
         text = run.args["text"]
         command = text.split()[0]
         if self.job_apply.handles(command):
+            self.job_apply.receipt = run.receipt
             if command == "/hunt":                    # saves its own steps
                 return self.job_apply.handle(run.chat_id, text, run)
             return run.step("working", lambda: self.job_apply.handle(run.chat_id, text))
@@ -352,13 +417,10 @@ class TelegramBridge(TelegramSender):
         self._reply(run, run.args["text"])
 
     def _reply(self, run: Run, text: str) -> None:
-        try:
-            self.call("sendChatAction", chat_id=run.chat_id, action="typing")
-        except Exception:
-            pass
-
         def note(source: str, step: dict) -> None:
             if source == "telegram":
+                if step["state"] == "started":
+                    self.tasks.watch(self.tasks.running or {"id": run.id, "title": text, "chat_id": run.chat_id}, "acting", step["tool"].replace("_", " "))
                 steps = run.saved.get("steps", [])
                 if steps and steps[-1]["state"] == "started":
                     steps = steps[:-1]
@@ -374,12 +436,15 @@ class TelegramBridge(TelegramSender):
             reply = self.engine.reply(asked, source="telegram")
             if reply.transient:
                 raise Transient(reply.text)
-            return {"text": reply.text, "photos": reply.photos}
+            return {"text": reply.text, "photos": reply.photos, "proof": reply.proof, "asks": reply.needs_confirmation}
         self.engine.on_step = note
         try:
             reply = run.step("answer", ask)
         finally:
             self.engine.on_step = None
+        run.receipt.update(steps=[f"{s['tool']} {'ok' if s['state'] == 'done' else s['state']}" for s in run.saved.get("steps", [])], proof=reply.get("proof", []),
+                           result="waiting for you" if reply.get("asks") else "stopped" if self.tasks.stopping.is_set() else "done",
+                           approval="asked, not answered yet" if reply.get("asks") else "you answered yes" if is_yes(text) else "")
         cost = meter().line(meter().task)
         self.send_message(run.chat_id, reply["text"] + (f"\n\n({cost})" if cost else ""))
         for photo in reply["photos"]:

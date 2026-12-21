@@ -69,6 +69,8 @@ class Meter:
         self._db.execute("create table if not exists calls(at real, day text, task text, model text, tokens_in int, cached int, tokens_out int, usd real)")
         if "title" not in [c[1] for c in self._db.execute("pragma table_info(calls)")]:
             self._db.execute("alter table calls add column title text default ''")
+        if "ms" not in [c[1] for c in self._db.execute("pragma table_info(calls)")]:
+            self._db.execute("alter table calls add column ms int default 0")
         self._db.execute("create table if not exists approved(day text primary key)")
         self._db.execute("create table if not exists news(key text primary key, text text, sent int default 0)")
 
@@ -141,6 +143,7 @@ class Meter:
     def settle(self, booking: int, usage) -> None:
         """The real price. Without a count from the provider the booking stays as it is."""
         with self._lock:
+            self._db.execute("update calls set ms=(?-at)*1000 where rowid=?", (time.time(), booking))
             if usage and any(tokens := _tokens(usage)):
                 model = self._db.execute("select model from calls where rowid=?", (booking,)).fetchone()[0]
                 self._db.execute("update calls set tokens_in=?, cached=?, tokens_out=?, usd=? where rowid=?", (*tokens, price(model, *tokens), booking))
@@ -181,17 +184,26 @@ class Meter:
 
     def report(self) -> str:
         (_, _, month, month_limit), (_, today, day, limit) = self._periods()
-        out = [f"💵 AI today: {_usd(day)} of ${limit:.2f}" + (" (stopped)" if day >= limit else ""), f"This month: {_usd(month)} of ${month_limit:.2f}"]
-        for head, name, group in (("Per task today", "title", "task"), ("Per model today", "model", "model")):
+        left = max(0.0, min(limit - day, month_limit - month))
+        out = [f"💵 AI today: {_usd(day)} of ${limit:.2f}" + (" (stopped)" if day >= limit else f", {_usd(left)} left"),
+               f"This month: {_usd(month)} of ${month_limit:.2f}. One task: at most ${self.task_usd:.2f}"]
+        for head, name, group, also in (("Per task today", "title", "task", "group_concat(distinct model)"), ("Per model today", "model", "model", "''")):
             with self._lock:
-                rows = self._db.execute(f"select max({name}), count(*), sum(usd) from calls where day=? group by {group} order by sum(usd) desc limit 8", (today,)).fetchall()
+                rows = self._db.execute(f"select max({name}), {also}, count(*), sum(usd), sum(tokens_in), sum(tokens_out), avg(nullif(ms, 0)) from calls "
+                                        f"where day=? group by {group} order by sum(usd) desc limit 8", (today,)).fetchall()
             if rows:
-                out += ["", head] + [f"{_usd(usd)}  {said or 'no task name'} ({calls} call{'s' * (calls != 1)})" for said, calls, usd in rows]
+                out += ["", head] + [
+                    f"{_usd(usd)}  {said or 'no task name'}: {calls} call{'s' * (calls != 1)}" + (f" to {models.replace(',', ', ')}" if models else "")
+                    + f", {_k(sent)} tokens read, {_k(back)} written" + (f", {ms / 1000:.1f} s each" if ms else "") for said, models, calls, usd, sent, back, ms in rows]
         return "\n".join(out)
 
 
 def _usd(usd: float) -> str:
     return f"${usd:.2f}" if usd >= 0.1 or not usd else f"${usd:.4f}"
+
+
+def _k(tokens: int) -> str:
+    return f"{tokens / 1000:.1f}k" if tokens >= 1000 else str(tokens)
 
 
 _meter: Meter | None = None

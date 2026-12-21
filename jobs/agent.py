@@ -101,7 +101,7 @@ class JobAgent(Bridge, Outreach, JobApply):
                 good.append({**full, "score": score(full, self._taste(full))})
         if good:
             self._to_muse(chat_id, good)        # it sees only what passed the rules, and can only take jobs away
-        return (f"Looked at {len(rows)} jobs. {len(good)} go to Muse; only the ones it approves become cards."
+        return (f"Looked at {len(rows)} jobs. {len(good)} passed my rules and were judged."
                 + ("\nLeft out: " + ", ".join(f"{n} {why}" for why, n in out.most_common(8)) if out else "")
                 + (f"\nNot read yet: {len(fresh) - READS}." if len(fresh) > READS else ""))
 
@@ -149,6 +149,8 @@ class JobAgent(Bridge, Outreach, JobApply):
                 f"/edit_{number} make the letter shorter"))
         layout = re.fullmatch(r"(?:resume|layout|template)\s*([123])", wish, re.I)
         old = job["kit"]
+        if layout:
+            self.store.note("layout", int(layout[1]))       # your choice holds for the next cards too
         job["kit"] = kit.build(self.mind, job, int(layout[1]), old["letter_text"]) if layout else \
             kit.build(self.mind, job, old["template"], wish=wish)
         self.store.save(job, "carded")

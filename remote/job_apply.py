@@ -222,14 +222,32 @@ def attached(frame) -> bool:
         || document.body.innerText.includes(name)""", RESUME))
 
 
+_FORM_SITE = re.compile(r"^https://[\w.-]*(greenhouse\.io|lever\.co|ashbyhq\.com)/", re.I)
+
+
+def open_tabs() -> list[dict]:
+    """Asked of Chrome itself, which also answers for tabs that are asleep."""
+    import requests
+    from browser.playwright_controller import _debug_port
+    return [t for t in requests.get(f"http://127.0.0.1:{_debug_port()}/json/list", timeout=5).json() if t.get("type") == "page"]
+
+
+def close_tab(tab: str) -> None:
+    import requests
+    from browser.playwright_controller import _debug_port
+    requests.get(f"http://127.0.0.1:{_debug_port()}/json/close/{tab}", timeout=5)
+
+
 def filled_form(frame) -> list[dict]:
     """What would be sent. The resume is its own line, so a failed upload blocks the submit."""
     return [{"label": "Resume file", "value": RESUME if attached(frame) else "", "required": True}] + [
         f for f in scan(frame) if f["value"] != RESUME]
 
 
-def fill(frame, fields: list[dict], answers: dict, resume: Path, letter: Path) -> None:
+def fill(frame, fields: list[dict], answers: dict, resume: Path, letter: Path, stopped=lambda: False) -> None:
     for field in fields:
+        if stopped():
+            raise ApplyError("Stopped. Nothing was sent; the form is still open on the laptop.")
         try:
             if field["type"] == "file":
                 if re.search(r"cover", field["label"], re.I):
@@ -296,7 +314,7 @@ def submit(page, frame) -> bool:
 
 # ---------------------------------------------------------------- the phone side
 class JobApply:
-    WORDS = {"jobs", "apply", "submit", "skip", "reopen"}
+    WORDS = {"jobs", "apply", "submit", "skip", "reopen", "tabs"}
 
     def __init__(self, engine, send, photo, on_page=None, store: Store | None = None, tasks: Tasks | None = None, file=lambda *_: None):
         self.engine, self._send, self._photo, self._with_page, self._file = engine, send, photo, on_page, file
@@ -305,6 +323,7 @@ class JobApply:
         self.mind = getattr(engine, "mind", None) or engine.backend     # Muse, set by bootstrap: it decides and writes, and has no way to click
         self.run = None                 # the queue's Run while a command is worked on
         self.rest = ""                  # what followed the command
+        self.receipt: dict = {}         # goes on the task's receipt
         self.report_lines: list = []    # functions that add a line to the daily report
         self.jobs: list[dict] = []
         self.ready: dict | None = None
@@ -386,26 +405,37 @@ class JobApply:
 
     def _fill_form(self, chat_id: int, picked: dict) -> None:
         job_id = str(picked["id"])
+        self.ready = None                       # its form is about to be closed
+
+        def start(url: str) -> None:
+            def go(page):
+                if self._form is not None and not self._form.is_closed():
+                    self._form.close()
+                self._form = page.context.new_page()
+                # "commit", then wait for the fields: "domcontentloaded" hung 45 s on a Greenhouse page that was ready in 3.
+                self._form.goto(url, wait_until="commit", timeout=30000)
+            self._on_page(go, 60)
+        if early := picked.get("apply_url"):
+            start(early)                        # it loads while ElevateU is asked
         work = self._in_tab(lambda p: load(p, f"/job/{job_id}", "/workspace"))
         job = {**picked, "id": job_id, "apply_url": work["job"].get("apply_url"),
                "description": (work["job"].get("description") or picked.get("description") or "")[:7000]}
         old = self.store.find(job)
         if applied(work.get("application") or {}) or old and old["state"] == "applied":
+            if early:
+                self._close_form()
             raise ApplyError("You already applied to this one.")
         if not job["apply_url"]:
             raise ApplyError("ElevateU has no application link for this job.")
 
         # The form first: no point spending a tailored resume on a page nobody can fill.
-        self.ready = None                       # its form is about to be closed
+        if work["job"]["apply_url"] != early:
+            start(work["job"]["apply_url"])
+
         def open_form(page):
-            if self._form is not None and not self._form.is_closed():
-                self._form.close()
-            self._form = page.context.new_page()
-            # "commit", then wait for the fields: "domcontentloaded" hung 45 s on a Greenhouse page that was ready in 3.
-            self._form.goto(work["job"]["apply_url"], wait_until="commit", timeout=30000)
             found, before = [], -1
-            for _ in range(15):
-                self._form.wait_for_timeout(1500)
+            for _ in range(30):
+                self._form.wait_for_timeout(750)
                 found = scan(form_frame(self._form))
                 if len(found) == before and any(f["type"] == "file" for f in found):
                     break
@@ -430,18 +460,18 @@ class JobApply:
                     if v not in (None, "", [], {}) and not k.endswith(("_id", "_at"))}
         me = kit.master()
         facts = {"school": me["school"], "graduation": me["graduates"], "available_from": me["opt_start"], "education": me["education"], "today": f"{date.today():%m/%d/%Y}",
-                 **self._in_tab(facts_of, 120), "cover_letter": papers["letter_text"]}
+                 **self._profile(facts_of), "cover_letter": papers["letter_text"]}
         facts.setdefault("full_name", " ".join(filter(None, (facts.get("legal_first_name"), facts.get("legal_last_name")))) or me["name"])
         # With the state: "Denton" alone is also a town in England.
         facts.setdefault("location", next((c for c in me.get("contact", ()) if facts.get("city") and c.startswith(facts["city"] + ",")),
                                           ", ".join(filter(None, (facts.get("city"), facts.get("state"))))))
         known = choose(self.mind, self.bank, fields, facts, job)
-        if self.engine.policy.halted:
-            raise ApplyError("Stopped.")
+        if not self.tasks.go_on() or self.engine.policy.halted:
+            raise ApplyError("Stopped. Nothing was sent; the form is still open on the laptop.")
 
         def fill_in(page):
             frame = form_frame(self._form)
-            fill(frame, fields, known, Path(papers["resume"]), Path(papers["letter"]))
+            fill(frame, fields, known, Path(papers["resume"]), Path(papers["letter"]), self.tasks.stopping.is_set)
             # Some fields only appear after an answer, and an uploaded resume can clear others.
             late = scan(frame)
             fill(frame, [f for f in late if f["type"] != "file"], {
@@ -454,8 +484,17 @@ class JobApply:
             return left
         if asked := questions(self._on_page(fill_in, 180)):
             self.store.note("asked", {"job": job, "questions": asked})
+            self.receipt.update(result="waiting for you", approval=f"{len(asked)} new question(s) asked")
             return self._send(chat_id, ask_text(job, asked))
         self._preview(chat_id, job)
+
+    def _profile(self, read) -> dict:
+        """Your ElevateU profile, read at most twice a day: it took longer than filling the form."""
+        kept = self.store.note("profile") or {}
+        if time.time() - kept.get("at", 0) > 12 * 3600:
+            kept = {"at": time.time(), "facts": self._in_tab(read, 120)}
+            self.store.note("profile", kept)
+        return kept["facts"]
 
     def _save_to_elevateu(self, answers: list[dict]) -> bool:
         """Into the user's ElevateU profile, through its own page: the page's
@@ -495,6 +534,9 @@ class JobApply:
         _fit_for_telegram(picture)
         self.ready = {"number": number, "job": job, "values": values(fields), "at": time.time()}
         lacking = missing(fields)
+        # Names of the fields only: the answers stay on the form.
+        self.receipt.update(result="waiting for you", approval="nothing sent; waits for your Submit tap", proof=[str(picture)],
+                            filled={f["label"][:60]: "filled" for f in fields if f["value"]})
         self._photo(chat_id, str(picture), f"{job['title']} at {job['company']}")
         self._send(chat_id, "Nothing has been sent yet.\n\n" + "\n".join(
             f"{'🔒' if kind(f['label']) else '•'} {f['label'][:60]}: {f['value'][:600]}"
@@ -513,6 +555,20 @@ class JobApply:
         self.ready = None
         self._close_form()
         self._send(chat_id, "Skipped. Nothing was sent.")
+
+    def _tabs(self, chat_id: int, what: str) -> None:
+        """Old application forms still open in HoloDesk's Chrome. Closed only on your tap, never submitted."""
+        current = self._on_page(lambda p: self._form.url if self._form and not self._form.is_closed() else "")
+        old = [t for t in open_tabs() if _FORM_SITE.search(t["url"]) and t["url"] != current]
+        if what == "close":
+            seen = set(self.store.note("old tabs") or [])       # only what you were shown
+            gone = [t for t in old if t["id"] in seen]
+            for tab in gone:
+                close_tab(tab["id"])
+            return self._send(chat_id, f"Closed {len(gone)} old form tab(s). Nothing was sent.")
+        self.store.note("old tabs", [t["id"] for t in old])
+        self._send(chat_id, "Old application forms open on the laptop:\n" + "\n".join("• " + t["title"][:80] for t in old)
+                   + "\n\nClosing one loses what is typed in it." if old else "No old application forms are open.", buttons=[("Close them", "/tabs close")] if old else [])
 
     def _close_form(self) -> None:
         self._on_page(lambda p: self._form and not self._form.is_closed() and self._form.close())
@@ -555,6 +611,8 @@ class JobApply:
             raise
         self.engine.policy.audit({"event": "submit_application", "source": "telegram", "tool": "submit_application",
                                   "arguments": {k: job.get(k) for k in ("id", "title", "company")}, "ok": done})
+        self.receipt.update(result="done" if done else "blocked: the page did not confirm it", approval="you tapped Submit", proof=[str(picture)],
+                            filled={label[:60]: "filled" for label, value in ready["values"] if value})
         self._photo(chat_id, str(picture), "After pressing Submit")
         if not done:
             raise ApplyError("I pressed Submit, but the page did not confirm it. Check the picture (a captcha or a missing "

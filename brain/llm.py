@@ -188,6 +188,10 @@ class OpenAICompatibleBackend(LLMBackend):
         raise LLMError(last_error or "LLM request failed")
 
 
+    def connect(self) -> None:
+        """Opens the line ahead of the first question. Free: nothing is asked."""
+        self.list_models()
+
     def list_models(self) -> list[str]:
         """Model ids the provider currently serves ([] if it won't say)."""
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -267,6 +271,9 @@ class FallbackBackend(LLMBackend):
 
     def list_models(self) -> list[str]:
         return self.primary.list_models()
+
+    def connect(self) -> None:
+        self.primary.list_models()
 
 
 def make_backend(cfg) -> LLMBackend:

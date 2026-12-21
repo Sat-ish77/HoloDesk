@@ -22,6 +22,7 @@ import webbrowser
 from pathlib import Path
 from typing import Callable
 
+from . import frames
 from ..policy import Risk
 from .browser import open_in_automation
 from .registry import Tool, ToolContext, ToolError
@@ -434,7 +435,8 @@ def make_look_at_screen(screen_agent_provider: Callable[[], object | None]):
             raise ToolError("a private window (banking or passwords) is in front; I won't read it")
         # Preferred: a vision model on the same endpoint as the brain (free on
         # Groq). Fallback: the original GPT-4o ScreenAgent (needs OpenAI credit).
-        model = getattr(ctx.cfg, "vision_model", "") if ctx.cfg else ""
+        # The small model reads pictures too, at a third of GPT-4o's price.
+        model = getattr(ctx.cfg, "vision_model", "") or getattr(ctx.cfg, "fast_model", "") if ctx.cfg else ""
         if model and ctx.engine is not None:
             try:
                 answer = _vision_answer(ctx.engine.backend, model, question)
@@ -455,6 +457,9 @@ def make_look_at_screen(screen_agent_provider: Callable[[], object | None]):
     return look_at_screen
 
 
+_SEEN: dict = {"question": "", "picture": None, "answer": ""}
+
+
 def _vision_answer(backend, model: str, question: str) -> str:
     import base64
     from io import BytesIO
@@ -463,6 +468,9 @@ def _vision_answer(backend, model: str, question: str) -> str:
     width = 1280
     if shot.width > width:
         shot = shot.resize((width, int(shot.height * width / shot.width)))
+    # The same question about the same screen costs nothing.
+    if _SEEN["question"] == question and frames.changed(_SEEN["picture"], shot) is None:
+        return _SEEN["answer"]
     buf = BytesIO()
     shot.save(buf, format="JPEG", quality=80)
     data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
@@ -473,6 +481,7 @@ def _vision_answer(backend, model: str, question: str) -> str:
                                                 f"on a {pag.size()[0]}x{pag.size()[1]} screen."},
             {"type": "image_url", "image_url": {"url": data_url}}]}],
         model=model, max_tokens=350, temperature=0.0)
+    _SEEN.update(question=question, picture=shot, answer=response.content)
     return response.content
 
 

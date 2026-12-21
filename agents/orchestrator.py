@@ -1,9 +1,11 @@
 import queue
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from core.queues import command_queue, response_queue, voice_reply_queue
+from service import live, receipts
 
 
 class OrchestratorAgent(threading.Thread):
@@ -41,10 +43,13 @@ class OrchestratorAgent(threading.Thread):
         if self.brain is None:
             return False
         try:
+            began = time.time()
+            live.desk("acting", command)
             reply = self.brain.reply(command, source="voice")
         except Exception as e:
             print(f"[BRAIN] Error, falling back to the legacy router: {e}")
             return False
+        self._write_down(command, reply, time.time() - began)
         # ok=False with nothing executed means the LLM was unreachable: let the
         # legacy router try. If tools already ran, never re-run the command.
         if not reply.ok and not reply.tool_calls:
@@ -53,6 +58,16 @@ class OrchestratorAgent(threading.Thread):
             self._reply({"text": reply.text, "prompt": True})
             return True
         return False
+
+    @staticmethod
+    def _write_down(command: str, reply, seconds: float) -> None:
+        result = "waiting for you" if reply.needs_confirmation else "done" if reply.ok else "blocked"
+        live.desk(result, command)
+        try:
+            receipts.write(id="voice", task=command[:80], source="voice", seconds=round(seconds, 2), cost=reply.cost, result=result,
+                           steps=[f"{c['name']} {'ok' if c.get('ok') else 'failed'}" for c in reply.tool_calls], proof=reply.proof)
+        except OSError as e:            # the command is done either way
+            print(f"[BRAIN] no receipt: {e}")
 
     def stop(self):
         self.running = False

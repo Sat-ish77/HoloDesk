@@ -106,6 +106,7 @@ def main() -> int:
     from jobs import desk
     from jobs.store import Store
     from remote.telegram_bridge import TelegramBridge
+    from service import receipts
     from service.alerts import Alerts
     from service.monitors import Monitors
     from service.planner import Planner
@@ -114,6 +115,7 @@ def main() -> int:
 
     bridge = TelegramBridge(engine, cfg.telegram_token, cfg.telegram_allowed_ids, stt=CloudSTT(), tasks=Tasks(DATA / "tasks.db"),
                             store=Store(DATA / "jobs.db"))
+    engine.proof = receipts.screen
     alerts = Alerts(bridge.notify)
     bridge.health = alerts.health
     bridge.greeting = "🟢 HoloDesk is online. /help shows what I can do."

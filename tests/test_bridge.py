@@ -35,7 +35,7 @@ def mine(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def hunted(chromium):
+def hunted(chromium, monkeypatch):
     """A hunt whose jobs were just posted in the chat, with Muse's panel open next to it."""
     look = NS(sent=[], urls=[], draft="", signed_in=True)
 
@@ -52,7 +52,11 @@ def hunted(chromium):
     agent._on_page = lambda fn, seconds=60: fn(look.page)
     agent._read = lambda job: {**job, "description": "RAG agents in Python. token: abcd1234", "applied": False}
     agent.live = lambda url: True
+    monkeypatch.setattr(bridge, "CARDS", 0)         # Muse out of reach and no cards by score: all wait, for the side panel tests
     look.said = agent.handle(1, "/hunt")
+    monkeypatch.setattr(bridge, "CARDS", 3)
+    look.sent.clear()
+    agent.handle(1, "/muse ask")                    # the panel is optional: its first tap posts the jobs
     look.tabs = lambda: [t.url for t in look.context.pages if "telegram" in t.url]
     yield look
     look.context.close()
@@ -68,9 +72,9 @@ def answer(agent, hunt=""):
                                                                   for j in box["jobs"] if j["company"] in SAID] + [{"id": "99", "decision": "applicable"}]})
 
 
-def test_a_hunt_posts_its_jobs_in_the_chat_and_waits_for_your_yes(hunted):
+def test_the_panel_way_posts_the_jobs_in_the_chat_and_waits_for_your_yes(hunted):
     texts = [t for t, _ in hunted.sent]
-    assert "6 go to Muse" in hunted.said and "part 1 of 2" in texts[0] and "part 2 of 2" in texts[1] and hunted.sent[-1][1] == ["Ask Muse"]
+    assert "6 passed my rules" in hunted.said and "part 1 of 2" in texts[0] and "part 2 of 2" in texts[1] and hunted.sent[-1][1] == ["Ask Muse"]
     assert "Direct form: no" in texts[0] + texts[1] and max(map(len, texts)) < 4096
     assert hunted.posted == [] and hunted.tabs() == [] and not bridge.shut(hunted.agent.store)
 
@@ -80,7 +84,7 @@ def test_your_yes_opens_telegram_web_and_asks_the_side_panel(hunted):
     hunt = hunted.agent._box()["hunt"]
     assert len(hunted.posted) == 1 and hunt in hunted.posted[0] and "Press no button" in hunted.posted[0] and "\n" not in hunted.posted[0]
     assert hunted.tabs() == ["https://web.telegram.org/a/#77"] and not any("meta.ai" in u for u in hunted.urls)
-    assert bridge.shut(hunted.agent.store) and hunted.agent.engine.backend.calls == []
+    assert bridge.shut(hunted.agent.store) and len(hunted.posted) == 1
     hunted.agent.handle(1, "/muse ask")
     assert len(hunted.posted) == 1 and "reading the jobs now" in hunted.sent[-1][0]
 
@@ -93,7 +97,7 @@ def test_only_applicable_jobs_on_the_employers_form_become_cards(hunted):
     assert cards(hunted) == ["Good"] and open_tabs == [] and hunted.tabs() == []         # the tab is gone before there is anything to approve
     log = {r["company"]: r["result"] for r in map(json.loads, (bridge.DIR / "log.jsonl").read_text(encoding="utf-8").splitlines())}
     assert log["Good"] == "card" and "Adzuna is an aggregator" in log["Board"] and log["Late"].startswith("skip") and log["Novisa"].startswith("no sponsorship")
-    assert log["Hard"].startswith("manual") and "no answer" in log["Quiet"] and "Adzuna is an aggregator" in hunted.sent[-1][0]
+    assert log["Hard"].startswith("manual") and "no answer" in log["Quiet"]
     assert "99" not in [d["id"] for d in json.loads((bridge.DIR / "outbox.json").read_text(encoding="utf-8"))["decisions"]]
     hunted.agent.handle(1, "/muse said " + answer(hunted.agent))
     assert len(cards(hunted)) == 1 and "nothing to decide" in hunted.sent[-1][0]
@@ -174,9 +178,13 @@ def test_muse_shows_the_jobs_that_still_wait(hunted):
     before = hunted.agent._box()
     hunted.agent.handle(1, "/muse")
     now = hunted.agent._box()
-    assert now["hunt"] != before["hunt"] and {j["id"] for j in now["jobs"]} == {j["id"] for j in before["jobs"]}
+    assert now["hunt"] != before["hunt"] and sorted(j["company"] for j in now["jobs"]) == sorted(j["company"] for j in before["jobs"] if j["company"] != "Board")     # ruled out already
+    # Muse is out of reach here: three cards by score, said openly, the aggregator never, the rest waits.
+    made = [t for t, b in hunted.sent if "Apply" in b]
+    assert len(made) == 3 and all("Muse has not seen it" in t for t in made) and "Board" not in cards(hunted)
+    assert "Muse could not be reached" in hunted.sent[-1][0] and "2 more wait for Muse" in hunted.sent[-1][0]
     hunted.agent.handle(1, "/muse said " + answer(hunted.agent, before["hunt"]))                # an answer to the old question
-    assert cards(hunted) == [] and "could not read" in hunted.sent[-1][0]
+    assert len(cards(hunted)) == 3 and "could not read" in hunted.sent[-1][0]
 
 
 def test_muse_is_shown_no_secret_and_no_contact(hunted, monkeypatch):
@@ -197,6 +205,11 @@ def test_an_answer_is_read_from_messy_text_and_junk_is_ignored():
     assert bridge.decision("Sure {here} you go:\n```json\n" + good + "\n```", box) == want
     assert bridge.decision(good.replace('"', "”"), box) == want
     assert bridge.decision(good.replace("ab12", "zz"), box) == {} and bridge.decision(bridge._ASK % ("ab12", "ab12"), box) == {} and bridge.decision("", box) == {}
+
+
+def test_muse_reads_what_a_job_asks_for_not_only_how_it_starts():
+    text = "We are a great company. " * 60 + "Requirements: 2 years of Python. " + "Benefits. " * 300
+    assert "2 years of Python" in bridge.gist(text) and len(bridge.gist(text)) < 1700 and bridge.gist("") == ""
 
 
 def test_the_address_decides_what_is_direct():

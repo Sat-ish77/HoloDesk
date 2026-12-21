@@ -26,7 +26,7 @@ import time
 
 from ..policy import Risk
 from . import browser as bt
-from . import desktop, pagemap
+from . import desktop, frames, pagemap
 from .registry import Tool, ToolContext, ToolError
 
 MAX_WINDOW_ELEMENTS = 120
@@ -39,7 +39,7 @@ _WINDOW: dict = {"hwnd": None, "title": "", "elements": {}}
 # What the last web view showed, so wait_for_page can report what is new.
 _SEEN: dict = {"host": "", "lines": set()}
 # The newest screen picture: its scaler back to real screen positions, size and a fingerprint.
-_SHOT: dict = {"screen": None, "size": (0, 0), "print": b""}
+_SHOT: dict = {"screen": None, "size": (0, 0), "full": None, "task": None, "origin": (0, 0)}
 
 
 # ---------------------------------------------------------------- which window
@@ -244,9 +244,11 @@ def _window_type(ref: str, text: str, press_enter: bool) -> dict:
 
 
 # ---------------------------------------------------------------- screen channel
-def _screen_view() -> dict:
+def _screen_view(ctx: ToolContext | None = None) -> dict:
     """A picture of the screen for the model to look at. The engine attaches
-    the image; coordinates in it are mapped back to the real screen on click."""
+    the image; coordinates in it are mapped back to the real screen on click.
+    Within one task an unchanged screen is not sent again, and a small change
+    is sent as a small picture."""
     import base64
     import io
     from .computer import _Screen
@@ -255,13 +257,19 @@ def _screen_view() -> dict:
         raise ToolError("a private window (banking or passwords) is in front; I won't capture it")
     screen = _Screen(desktop._pyautogui())
     img = screen.grab().convert("RGB")
+    task = id(ctx.offered) if ctx is not None and ctx.offered else None
+    box = frames.changed(_SHOT["full"], img) if _SHOT["full"] is not None else (0, 0, *img.size)
+    changed = bool(box) if _SHOT["full"] is not None else None
+    if task and task == _SHOT["task"] and not box:
+        return {"ok": True, "changed": False, "message": "The screen is exactly as in the last picture you have, so no new one was taken. Do something else, or wait_for_page."}
+    crop = frames.part(box, img.size) if task and task == _SHOT["task"] else None
+    _SHOT.update(screen=screen, full=img, task=task, origin=crop[:2] if crop else (0, 0))
+    img = img.crop(crop) if crop else img
+    _SHOT["size"] = img.size
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=80)
-    before = _SHOT["print"]
-    _SHOT.update(screen=screen, size=img.size, print=img.resize((48, 27)).convert("L").tobytes())
-    changed = sum(abs(a - b) > 24 for a, b in zip(before, _SHOT["print"])) > 12 if before else None
-    return {"ok": True, "changed": changed,
-            "view": (f"A picture of the screen, {img.width}x{img.height} pixels, is attached. To press something "
+    return {"ok": True, "changed": changed, "part": bool(crop),
+            "view": (("Only the part that changed: a" if crop else "A") + f" picture of the screen, {img.width}x{img.height} pixels, is attached. To press something "
                      "you see in it, call click with x and y (pixels in this picture) and target (what it is)."),
             "screenshot": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")}
 
@@ -277,7 +285,7 @@ def _point(args: dict) -> tuple[int, int]:
     width, height = _SHOT["size"]
     if not (0 <= x < width and 0 <= y < height):
         raise ToolError(f"({x}, {y}) is outside the {width}x{height} picture")
-    return _SHOT["screen"].xy((x, y))
+    return _SHOT["screen"].xy((x + _SHOT["origin"][0], y + _SHOT["origin"][1]))
 
 
 def _name_at(sx: int, sy: int) -> str:
@@ -289,14 +297,14 @@ def _name_at(sx: int, sy: int) -> str:
         return ""
 
 
-def _point_click(args: dict) -> dict:
+def _point_click(args: dict, ctx: ToolContext | None = None) -> dict:
     target = " ".join(str(args.get("target") or "").split())
     if not target:
         raise ToolError("target is required with x and y: say what you are clicking")
     sx, sy = _point(args)
     desktop._pyautogui().click(sx, sy)
     time.sleep(0.7)
-    seen = _screen_view()
+    seen = _screen_view(ctx)
     seen["message"] = (f'Clicked "{target}" at ({args["x"]}, {args["y"]}). '
                        + ("The screen changed; check the new picture." if seen.pop("changed", None)
                           else "The screen looks the same, so it may have missed; check the new picture."))
@@ -306,7 +314,7 @@ def _point_click(args: dict) -> dict:
 # ---------------------------------------------------------------- the tools
 def look(args: dict, ctx: ToolContext) -> dict:
     if (args.get("where") or "").lower() == "screen":
-        return _screen_view()
+        return _screen_view(ctx)
     channel = _channel((args.get("where") or "auto").lower())
     text = bool(args.get("text"))
     if channel == "web":
@@ -314,6 +322,16 @@ def look(args: dict, ctx: ToolContext) -> dict:
         if result["ok"] or args.get("where") == "web" or _work_window() is None:
             return result
     return _window_view(text)
+
+
+def ref_named(name: str, ctx: ToolContext) -> str:
+    """The ref of the one control with exactly this name, or ''. Reads the window's own list: free."""
+    try:
+        view = str(look({}, ctx).get("view") or "")
+    except ToolError:
+        return ""
+    refs = [m[1] for m in re.finditer(r'^\s*\W*([eu]\d+)\b[^"\n]*"([^"\n]+)"', view, re.M) if m[2].strip().lower() == name.lower()]
+    return refs[0] if len(refs) == 1 else ""
 
 
 def _with_view(result: dict, channel: str) -> dict:
@@ -338,7 +356,7 @@ def _is_window_ref(args: dict) -> bool:
 def click(args: dict, ctx: ToolContext) -> dict:
     ref = (args.get("ref") or "").strip()
     if not ref and args.get("x") is not None:
-        return _point_click(args)
+        return _point_click(args, ctx)
     if not ref:
         raise ToolError("give a ref from the newest view, or x, y and target from a screen picture")
     if _is_window_ref(args):

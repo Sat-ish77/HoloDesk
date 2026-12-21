@@ -52,6 +52,21 @@ _SETTINGS = json.dumps({"permissions": {
     "deny": ["Read(**/.env)", "Read(**/.env.local)"]}})
 
 
+def resets_at(text: str) -> float:
+    """When a used-up plan opens again, from the tool's own words, or 0."""
+    if not re.search(r"limit", text, re.I):
+        return 0
+    if m := re.search(r"limit reached\|(\d{10})", text):
+        return float(m[1])
+    now = datetime.now()
+    if m := re.search(r"(?:resets|try again)(?: at)? (\d{1,2})(?::(\d\d))?\s*([ap]m)", text, re.I):
+        at = now.replace(hour=int(m[1]) % 12 + 12 * (m[3].lower() == "pm"), minute=int(m[2] or 0), second=0, microsecond=0)
+        return at.timestamp() + 86400 * (at <= now)
+    if m := re.search(r"try again in (?:(\d+) days?)?[ ,]*(?:(\d+) hours?)?[ ,]*(?:(\d+) min\w*)?", text, re.I):
+        return time.time() + int(m[1] or 0) * 86400 + int(m[2] or 0) * 3600 + int(m[3] or 0) * 60 if any(m.groups()) else 0
+    return 0
+
+
 def repos() -> dict[str, Path]:
     """HOLODESK_CODE_REPOS (paths split by ';'), else every git repo on the Desktop."""
     listed = [Path(p.strip()) for p in os.getenv("HOLODESK_CODE_REPOS", "").split(";") if p.strip()]
@@ -116,6 +131,7 @@ class CodeBridge:
         self._answered = threading.Event()
         self._waiting = False
         self.busy = False
+        self._later: threading.Timer | None = None      # ponytail: lost when the daemon restarts; /claude resume does the same by hand
         self.repo: Path | None = None
         self.session = ""
 
@@ -125,6 +141,10 @@ class CodeBridge:
         word, _, more = rest.partition(" ")
         if not rest:
             return self._send(chat_id, self._status())
+        if rest.lower() == "stop" and self._later:
+            self._later.cancel()
+            self._later = None
+            return self._send(chat_id, f"I won't carry on by myself. /{self.command} resume does it.")
         if rest.lower() == "stop":
             return self._send(chat_id, f"Stopped. /{self.command} resume picks it up again." if self.stop() else "Nothing is running.")
         if rest.lower() == "log":
@@ -177,6 +197,11 @@ class CodeBridge:
         threading.Thread(target=self._run, args=(chat_id, self._arguments(exe, resume), task), daemon=True,
                          name=f"{self.command}-code").start()
 
+    def _carry_on(self, chat_id: int, repo: Path, session: str) -> None:
+        self._later = None
+        if not self._halted() and not self.busy:
+            self.start(chat_id, repo, "Continue where you stopped.", session)
+
     def _arguments(self, exe: str, resume: str) -> list[str]:
         command = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                    "--permission-mode", "default", "--permission-prompt-tool", "stdio",
@@ -205,6 +230,13 @@ class CodeBridge:
             elif ok:
                 self._finish(chat_id, "done", f"✅ {self.repo.name}, {time.time() - started:.0f}s, "
                                               f"{len(self._steps)} steps\n\n{answer}")
+            elif (when := resets_at(answer)) and self.session:
+                repo, session = self.repo, self.session
+                self._later = threading.Timer(max(60, when - time.time() + 60), self._carry_on, (chat_id, repo, session))
+                self._later.daemon = True
+                self._later.start()
+                self._finish(chat_id, "limit", f"⏳ {self.name}'s plan is used up for now. I carry on in {repo.name} by myself at "
+                                               f"{time.strftime('%H:%M', time.localtime(when + 60))}. /{self.command} stop cancels that.")
             else:
                 self._finish(chat_id, "failed", f"❌ {self.name} failed: {answer[:600]}")
         except Exception as e:

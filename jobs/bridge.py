@@ -1,16 +1,20 @@
 """
-The bridge between the hunt and Muse, through this bot's own chat in Telegram Web.
+The bridge between the hunt and Muse.
 
-The hunt posts its jobs in the chat. On your yes HoloDesk opens that chat in its
-Chrome and asks the Muse extension's side panel to judge them. Muse reads the chat
-and writes its decision into it, HoloDesk follows. No API, so no cost.
+The rules in code leave out what can't be filled, Muse judges the rest in one
+question over its API (about half a cent, inside the money limits), and the best
+become cards. When Muse is out of reach the best matches become cards by score,
+and say so: a hunt never hangs on a browser tab.
+
+The free way stays, but nothing depends on it: /muse ask opens this chat in
+Telegram Web and lets the Muse extension's side panel read it and answer in it.
 
     data/bridge/inbox.json    the jobs, for Muse to judge
     data/bridge/outbox.json   its decision: {"hunt": "...", "decisions": [{"id", "decision", "sponsorship", "why"}]}
     data/bridge/log.jsonl     every job and why it became a card or not
 
-    /muse        show Muse the jobs that still wait      /muse read   take a decision from a saved outbox.json
-    /muse ask    your yes: Muse reads the chat           /muse end    take the tab back
+    /muse        ask Muse again about jobs that wait      /muse read   take a decision from a saved outbox.json
+    /muse ask    your yes: the side panel does it          /muse end    take the tab back
 
 In that tab Muse acts as you: its taps and yours look the same to this bot. So
 while it has the tab, the chat takes its decision and nothing else (shut()), and
@@ -34,7 +38,7 @@ from brain.memory import redact
 from remote.code_bridge import _PRIVATE_ENV
 from remote.job_apply import ApplyError
 
-from . import kit
+from . import kit, muse
 from .store import DATA
 
 logger = logging.getLogger(__name__)
@@ -59,6 +63,16 @@ def by_hand(job: dict) -> str:
     if job.get("autofill") == "blocked" or not (_DIRECT.search(site) or job.get("autofill") == "supported"):
         return f"manual: {site or 'no link'} is not a form I can fill"
     return ""
+
+
+_NEEDS = re.compile(r"(requirement|qualification|what (?:you|we)(?:'|’)?(?:ll|re)? (?:bring|need|look)|who you are|about you|you (?:have|may be)|we(?:'|’)re looking for)", re.I)
+
+
+def gist(description: str) -> str:
+    """The start of a posting and the part with what they ask for: the rest is about the company."""
+    text = redact(" ".join((description or "").split()))
+    m = _NEEDS.search(text, 300)
+    return text[:300] + " ... " + text[m.start():m.start() + 1300] if m else text[:1600]
 
 
 def inbox(hunt: str, me: dict, jobs: list[dict]) -> dict:
@@ -190,20 +204,32 @@ class Bridge:
     bot = None                              # set by the Telegram bridge: returns the bot's own id
 
     def _to_muse(self, chat_id: int, jobs: list[dict]) -> None:
-        """The end of a hunt: inbox written, the jobs posted in the chat. Muse is not asked yet."""
+        """The end of a hunt: inbox written, Muse asked, cards sent."""
         def write() -> None:
             hunt = secrets.token_hex(5)
             _save("inbox.json", inbox(hunt, kit.master(), [{**j, "n": self.store.save(j, "review")} for j in jobs]))
             self.store.note("muse", {"hunt": hunt, "at": time.time(), "state": "waiting"})
         self._step("jobs for Muse", write)
-        self._step("jobs in the chat", lambda: self._post(chat_id))
+        box = self._box()
+
+        def think() -> dict:
+            direct = {**box, "jobs": [{**j, "posting": gist(self.store.job(int(j["id"])).get("description"))} for j in box["jobs"] if j["direct_form"]]}
+            return decision(json.dumps({**muse.judge(self.mind, direct), "hunt": box["hunt"]}), box) if direct["jobs"] else {}
+        got = self._step("Muse judges", think)
+        by = "Muse"
+        if not got:
+            by = "my own match score, because Muse could not be reached"
+            best = sorted((j for n in box["jobs"] if n["direct_form"] and (j := self.store.job(int(n["id"])))), key=lambda j: -j["score"]["total"])[:CARDS]
+            got = {str(j["n"]): {"decision": "applicable", "sponsorship": "unknown", "why": "Picked by match score. Muse has not seen it."} for j in best}
+        self._step("cards", lambda: self._decided(chat_id, self.store.note("muse"), by, got, others_wait=by != "Muse"))
 
     def _box(self) -> dict:
         return json.loads((DIR / "inbox.json").read_text(encoding="utf-8"))
 
-    def _post(self, chat_id: int) -> None:
+    def _post(self, chat_id: int, note: dict) -> None:
         for text in messages(self._box()):
             self._send(chat_id, text)
+        self.store.note("muse", {**note, "posted": True})
         self._send(chat_id, "Ask Muse opens this chat in Telegram Web on the laptop and lets Muse's side panel read it. Muse sees what is in this chat. Until it answers, "
                             f"{MUSE_SEC // 60} minutes at most, I take only its decision from here, so it can't approve anything for you.", buttons=[("Ask Muse", "/muse ask")])
 
@@ -224,6 +250,8 @@ class Bridge:
             return self._to_muse(chat_id, jobs)
         if note.get("state") not in ("waiting", "asked"):
             raise ApplyError("Muse has nothing to decide. /muse shows it the jobs that still wait, /hunt finds new ones.")
+        if what == "ask" and not note.get("posted"):        # the panel reads the jobs in the chat
+            return self._post(chat_id, note)
         if what == "ask":
             bot, note = self.bot(), {**note, "state": "asked", "asked": time.time()}
             self.store.note("muse", note)       # shut first, then let Muse in
@@ -246,12 +274,15 @@ class Bridge:
         self.store.note("muse", note := {**note, "state": "waiting", "closed": time.time()})
         return note
 
-    def _decided(self, chat_id: int, note: dict, by: str, got: dict) -> None:
-        _save("outbox.json", {"hunt": note["hunt"], "by": by, "decisions": [{"id": i, **v} for i, v in got.items()]})
+    def _decided(self, chat_id: int, note: dict, by: str, got: dict, others_wait: bool = False) -> None:
+        if not others_wait:                 # that file is Muse's word; a pick by score must not look like it
+            _save("outbox.json", {"hunt": note["hunt"], "by": by, "decisions": [{"id": i, **v} for i, v in got.items()]})
         good, left = [], []
         for number in [j["id"] for j in self._box()["jobs"]]:
             job, said = self._card_job(number), got.get(number) or {}
             if job["state"] != "review":        # decided before a restart, or you dealt with it yourself
+                continue
+            if others_wait and not said and not by_hand(job):
                 continue
             why = by_hand(job) or ("Muse gave no answer for it" if not said else "no sponsorship" if said["sponsorship"] == "no" else
                                    "" if said["decision"] == "applicable" else said["decision"])
@@ -267,9 +298,11 @@ class Bridge:
                 good.append({**job, "why": said["why"], "sponsors": said["sponsorship"]})
         good.sort(key=lambda j: -j["score"]["total"])
         for job in good[:CARDS]:
-            job["kit"] = kit.build(self.mind, job)
+            job["kit"] = kit.build(self.mind, job, self.store.note("layout") or 0)
             self.card(chat_id, {**job, "n": self.store.save(job, "carded")})
-        self.store.note("muse", {**note, "state": "done"})
-        self._send(chat_id, f"🧠 Muse decided ({by}): {min(len(good), CARDS)} card(s) for you."
+        waiting = sum(self._card_job(j["id"])["state"] == "review" for j in self._box()["jobs"]) - max(0, len(good) - CARDS)
+        self.store.note("muse", {**note, "state": "waiting" if others_wait and waiting else "done"})
+        self._send(chat_id, f"🧠 Decided by {by}: {min(len(good), CARDS)} card(s) for you."
+                   + (f" {waiting} more wait for Muse: /muse asks it again." if waiting else "")
                    + (f" {len(good) - CARDS} more are good and come back in the next hunt." if len(good) > CARDS else "")
                    + ("\n\nSkipped:\n" + "\n".join(left) if left else ""))

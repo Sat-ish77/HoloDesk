@@ -25,6 +25,17 @@ def own_bridge(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "DOWNLOADS", tmp_path / "downloads")
 
 
+@pytest.fixture(autouse=True)
+def own_records(tmp_path, monkeypatch):
+    """Tests write no receipts, status lines or warm-ups on the real laptop."""
+    from brain import prepare
+    from service import live, receipts
+    monkeypatch.setattr(receipts, "FILE", tmp_path / "receipts.jsonl")
+    monkeypatch.setattr(receipts, "PICTURES", tmp_path / "receipts")
+    monkeypatch.setattr(live, "FILE", tmp_path / "live.json")
+    monkeypatch.setattr(prepare, "warm", lambda text, connect=None: [])
+
+
 @pytest.fixture(scope="session")
 def chromium():
     """A real headless browser for the page-map and loop tests. Skipped when

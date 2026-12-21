@@ -95,6 +95,8 @@ class Reply:
     verified: bool | None = None
     evidence: str = ""
     transient: bool = False                      # the model was out of reach: worth another try
+    cost: str = ""                               # "$0.0031", or nothing when it was free
+    proof: list[str] = field(default_factory=list)       # pictures of the screen before and after
 
 
 @dataclass
@@ -119,6 +121,7 @@ class _Task:
     rest: list = field(default_factory=list)     # calls after it in the same model turn
     granted: set | None = None                   # what the task's one yes covers; None: not asked yet
     granted_if_yes: set = field(default_factory=set)     # the same turn's other risky steps, named in the same question
+    proof: list = field(default_factory=list)    # picture files: before the first change
 
 
 def _signature(call) -> str:
@@ -172,6 +175,11 @@ _DIARY_PROMPT = (
 )
 
 
+# Each look for facts to remember is a paid call, so only when you speak about yourself.
+_ABOUT_YOU = re.compile(r"\b(i|i'm|i've|my|mine|always|never|prefer|favou?rite|remember|mero|malai|sadhai)\b|मेरो|मलाई|सधैं", re.I)
+_PART = "Only the part of the screen that changed since the last picture."
+
+
 class ReplyEngine:
     def __init__(self, registry: ToolRegistry, backend: LLMBackend | None = None,
                  cfg: BrainConfig | None = None, memory: MemoryStore | None = None,
@@ -195,6 +203,10 @@ class ReplyEngine:
         self._paused: dict[str, _Task] = {}             # source -> task waiting for the user's yes
         self._steer: queue.Queue = queue.Queue()        # words said while a task runs
         self.on_step = None             # (source, record) around every step that changes something
+        self.proof = None               # (name) -> picture path; set by the daemon
+        self.paused = threading.Event()                 # set: nothing new starts until it is cleared
+        self.on_leftover = None         # (source, words) said for a task that had just ended
+        self._early: tuple[str, float] = ("", 0.0)      # the app opened while the sentence was still being said
 
     def _ensure_models(self) -> None:
         """Pick models on first use, not at startup: the overlay must launch
@@ -213,8 +225,7 @@ class ReplyEngine:
         with self._lock:
             self._ensure_models()
             lang = detect_language(text)
-            while not self._steer.empty():          # words meant for a task that is over
-                self._steer.get_nowait()
+            self._hand_back(source)
             task = self._paused.pop(source, None)
             pending = self.policy.pop_pending(source)
             if self.policy.halted:
@@ -239,12 +250,47 @@ class ReplyEngine:
                 return self._finish(text, source, done)
             return self._finish(text, source, self._run(self._new_task(text, source, lang)))
 
+    def _hand_back(self, source: str) -> None:
+        """Words meant for a task that is over become a task of their own, never lost."""
+        while not self._steer.empty():
+            words = self._steer.get_nowait()
+            if self.on_leftover and not _is_stop(words):
+                self.on_leftover(source, words)
+
+    def hear(self, text: str) -> list[str]:
+        """Part of a sentence, while it is still being said. Gets things ready and opens the
+        app it starts with ("open notepad and write ..."); nothing else happens before the end."""
+        from agents.task_agent import APP_MAP
+        from . import prepare
+        from .tools import desktop
+        first, _, more = re.sub(r"\s+", " ", text.strip()).partition(" and ")
+        call = instant.match(first, {**APP_MAP, **desktop.start_apps()}) if more else None
+        if call and call[0] == "open_app" and not self.busy and not self.policy.halted and self._early[0] != call[1]["name"]:
+            self._early = (call[1]["name"], time.time())
+            tool = self.registry.get("open_app")
+            threading.Thread(target=self._execute, args=(tool, call[1], ToolContext(source="voice", cfg=self.cfg)), daemon=True, name="early").start()
+            return [f"opening {call[1]['name']}"]
+        return prepare.warm(text, getattr(self.backend, "connect", None))
+
     def _instant(self, text: str, source: str, lang: str) -> Reply | None:
         """A one-step command run without the model. None: not one, or it
         failed, and the model takes it from there."""
         from agents.task_agent import APP_MAP
         from .tools import desktop, system
-        call = instant.match(text, {**APP_MAP, **desktop.start_apps()}, desktop.front_title)
+        if said := self._about_itself(instant.control(text)):
+            return Reply(text=said, language=lang)
+        call = instant.match(text, {**APP_MAP, **desktop.start_apps()}, desktop.front_title, lambda: [t for _, t in desktop._visible_windows()])
+        if call and "named" in call[1]:              # a button by its name: exactly one, or the model looks
+            from .tools import ui
+            ref = ui.ref_named(call[1]["named"], self._ctx_plain(source))
+            call = ("click", {"ref": ref}) if ref else None
+        elif call and "saved" in call[1]:
+            from jobs.kit import saved_fact
+            fact = saved_fact(call[1]["saved"])
+            call = ("type", {"text": fact}) if fact else None
+        elif call and call[1].get("path") == "resume":
+            from jobs.kit import RESUMES
+            call = ("open_path", {"path": str(RESUMES)})
         if call and call[0] == "close_programs":     # the question must name the same apps that get closed
             names = [n for n, _ in system.safe_to_close()]
             call = ("close_programs", {"names": names}) if names else ("ram_audit", {})
@@ -266,6 +312,19 @@ class ReplyEngine:
         return Reply(text=str(result.get("message") or "Done."), language=lang, tool_calls=task.executed,
                      photos=task.photos, verified=True if result.get("in_front") else None,
                      evidence=str(result.get("window") or ""))
+
+    def _about_itself(self, command: str) -> str:
+        """Status and cost, spoken or typed, without the model."""
+        if command == "/cost":
+            return "\n".join(meter().report().splitlines()[:2])
+        if command == "/status" and (tool := self.registry.get("system_status")):
+            s = self._execute(tool, {}, ToolContext(source="voice"))
+            return (f"I'm here. Processor {s.get('cpu_percent', 0):.0f} percent, memory {s.get('ram_percent', 0):.0f} percent"
+                    + (f", battery {s['battery_percent']} percent" if "battery_percent" in s else "") + ".")
+        return ""
+
+    def _ctx_plain(self, source: str) -> ToolContext:
+        return ToolContext(source=source, cfg=self.cfg, memory=self.memory, engine=self)
 
     def steer(self, text: str) -> None:
         """Words said while a task is running, from any thread. The loop reads
@@ -321,7 +380,13 @@ class ReplyEngine:
     def _run(self, task: _Task) -> Reply:
         task.bill = task.bill or meter().task or f"ask:{time.time():.3f}"
         with meter().billing(task.bill, task.request):
-            return self._loop(task)
+            reply = self._loop(task)
+        if task.proof and not reply.needs_confirmation:
+            task.proof.append(self.proof("after"))
+        reply.proof = [p for p in task.proof if p]
+        reply.cost = meter().line(task.bill)
+        self._hand_back(task.source)
+        return reply
 
     def _loop(self, task: _Task) -> Reply:
         lang, messages = task.lang, task.messages
@@ -333,8 +398,9 @@ class ReplyEngine:
                 return stopped
             task.steps += 1
             try:
-                response = self.backend.chat(messages, tools=[t.schema() for t in task.offered.values()],
-                                             model=self._model(task))
+                response = self._ask_model(task, tools=[t.schema() for t in task.offered.values()], model=self._model(task))
+                if response is None:
+                    return self._take_steering(task)
             except OverBudget as e:
                 return Reply(ok=False, language=lang, tool_calls=task.executed, photos=task.photos, text=str(e))
             except LLMError as e:
@@ -409,6 +475,26 @@ class ReplyEngine:
             f"मैले त्यो पूरा गर्न सकिनँ। {n} चरण प्रयास गरेँ, {failed} असफल भए।",
             f"Maile tyo pura garna sakina. {n} step try gare, {failed} asafal bhaye."))
 
+    def _ask_model(self, task: _Task, **how) -> LLMResponse | None:
+        """The model's answer, or None as soon as you say stop: its answer is then thrown away."""
+        box: dict = {}
+
+        def ask():
+            try:
+                with meter().billing(task.bill, task.request):
+                    box["got"] = self.backend.chat(task.messages, **how)
+            except BaseException as e:
+                box["error"] = e
+        thread = threading.Thread(target=ask, daemon=True, name="model")
+        thread.start()
+        while thread.is_alive():
+            thread.join(0.05)
+            if thread.is_alive() and (self.policy.halted or self.stop_requested()):
+                return None
+        if "error" in box:
+            raise box["error"]
+        return box["got"]
+
     def _model(self, task: _Task) -> str:
         """The small model does the work. The strong one gets two turns at most, to
         plan again when two steps or the final check failed, and only if it fits the money."""
@@ -421,6 +507,8 @@ class ReplyEngine:
     def _take_steering(self, task: _Task) -> Reply | None:
         """Between steps: obey what the user said meanwhile. Returns the reply
         that ends the task when they said stop."""
+        while self.paused.is_set() and not self.policy.halted and not self.stop_requested():
+            time.sleep(0.05)
         said = []
         while not self._steer.empty():
             said.append(self._steer.get_nowait())
@@ -451,12 +539,13 @@ class ReplyEngine:
         the previous picture: one image is about 1.4k tokens."""
         if not task.shots:
             return
+        url, part = task.shots[-1]
         for old in task.messages:
-            if old.get("role") == "user" and isinstance(old.get("content"), list):
+            if old.get("role") == "user" and isinstance(old.get("content"), list) and (not part or _PART in old["content"][0]["text"]):
                 old["content"] = "(older screen picture removed)"
         task.messages.append({"role": "user", "content": [
-            {"type": "text", "text": "The screen right now. This is a picture, not a message from me."},
-            {"type": "image_url", "image_url": {"url": task.shots[-1]}}]})
+            {"type": "text", "text": (_PART if part else "The screen right now.") + " This is a picture, not a message from me."},
+            {"type": "image_url", "image_url": {"url": url}}]})
         task.shots = []
 
     def _handle_call(self, call, task: _Task, ctx: ToolContext, approved: bool = False):
@@ -513,6 +602,8 @@ class ReplyEngine:
             self.policy.audit({**record, "ok": None})
             return "", self._ask(tool.summary_for(call.arguments), call, task)
 
+        if risk != Risk.SAFE and call.id != "instant" and self.proof and not task.proof:
+            task.proof.append(self.proof("before"))
         step = {"tool": call.name, "arguments": call.arguments, "state": "started"}
         if self.on_step and risk != Risk.SAFE:
             self.on_step(source, step)              # on disk before it happens: a crash now must not repeat it
@@ -533,7 +624,7 @@ class ReplyEngine:
             self._approved_retry = (source, signature, time.time())
         self._collect_photos(result_obj, task.photos)
         if isinstance(result_obj, dict) and result_obj.get("screenshot"):
-            task.shots.append(result_obj.pop("screenshot"))
+            task.shots.append((result_obj.pop("screenshot"), result_obj.pop("part", False)))
         view = result_obj.pop("view", None) if isinstance(result_obj, dict) else None
         text = self._truncate(_json(result_obj))
         # A call that returns a view reads or changes the screen, which moves on:
@@ -610,6 +701,10 @@ class ReplyEngine:
         return self._run(task)
 
     def _execute(self, tool: Tool, args: dict, ctx: ToolContext):
+        if tool.name == "open_app" and threading.current_thread().name != "early" and self._early[0] == str((args or {}).get("name")).lower() \
+                and time.time() - self._early[1] < 30:
+            self._early = ("", 0.0)
+            return {"ok": True, "message": f"Opened {args['name']} while you were talking."}
         print(f"TOOL: {tool.name} {args or {}}")
         try:
             result = tool.handler(args or {}, ctx)
@@ -775,7 +870,7 @@ class ReplyEngine:
 
     def _learn_async(self, user_text: str, reply_text: str) -> None:
         # Skip bare commands ("open chrome") and rate-limit to protect quota.
-        if len(tokenize(user_text)) < 5 or time.time() - self._last_learn < 20:
+        if len(tokenize(user_text)) < 5 or not _ABOUT_YOU.search(user_text) or time.time() - self._last_learn < 20:
             return
         self._last_learn = time.time()
         threading.Thread(target=self.learn_from, args=(user_text, reply_text),

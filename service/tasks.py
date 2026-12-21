@@ -20,6 +20,8 @@ from pathlib import Path
 from brain.budget import meter
 from brain.llm import LLMError
 
+from . import receipts
+
 logger = logging.getLogger(__name__)
 
 BACKOFF = (5, 20, 60)               # three retries, then park
@@ -55,9 +57,10 @@ class Run:
         self.tasks, self.id, self.chat_id = tasks, row["id"], row["chat_id"]
         self.args, self.saved = json.loads(row["args"]), json.loads(row["saved"])
         self.background = row["priority"] == BACKGROUND
+        self.receipt: dict = {}         # what the task wants on its receipt: steps, filled, proof, approval
 
     def check(self) -> None:
-        if self.tasks.stopping.is_set() or self.tasks.halted():
+        if not self.tasks.go_on():
             raise Stopped
         if self.background and any(t["priority"] < BACKGROUND for t in self.tasks.listed("queued")):
             raise Yielded
@@ -67,6 +70,7 @@ class Run:
         if name in self.saved:
             return self.saved[name]
         self.tasks.update(self.id, step=name)
+        self.tasks.watch(self.tasks.running or {"id": self.id, "title": name, "chat_id": self.chat_id}, "acting", "thinking" if name == "answer" else name)
         for attempt in range(len(BACKOFF) + 1):
             self.check()
             try:
@@ -103,6 +107,8 @@ class Tasks:
         self.kinds: dict = {}
         self.hold = lambda: False           # True while a question is open: only its answer may run
         self.stopping = threading.Event()
+        self.paused = threading.Event()
+        self.watch = lambda task, label, text="": None      # shows what is going on: service/live.py
         self.running: dict | None = None
         self.alive = False
         self._lock = threading.RLock()
@@ -158,6 +164,16 @@ class Tasks:
         self._wake.set()
         return task_id
 
+    def place(self, task_id: int) -> int:
+        """1 for the one that runs next, 0 when it is not waiting."""
+        return next((i for i, t in enumerate(self.listed("queued"), 1) if t["id"] == task_id), 0)
+
+    def go_on(self) -> bool:
+        """Waits while paused. False: you said stop."""
+        while self.paused.is_set() and not self.stopping.is_set() and not self.halted():
+            time.sleep(0.05)
+        return not (self.stopping.is_set() or self.halted())
+
     def stop_current(self) -> bool:
         if self.running is None:
             return False
@@ -195,7 +211,9 @@ class Tasks:
             step = (self.get(now["id"]) or {}).get("step")
             lines.append(f"▶ #{now['id']} {now['title']}, {_minutes(time.time() - now['began'])}"
                          + (f" ({step})" if step else "") + f"  /cancel_{now['id']}")
-        lines += [f"⏳ #{t['id']} {t['title']}  /cancel_{t['id']}" for t in self.listed("queued")[:8]]
+        if self.paused.is_set():
+            lines.append("⏸ Paused. /continue carries on.")
+        lines += [f"{i}. #{t['id']} {t['title']}  /cancel_{t['id']}" for i, t in enumerate(self.listed("queued")[:8], 1)]
         lines += [f"❗ #{t['id']} {t['title']}: {t['note'][:120] or 'stopped'}  /retry_{t['id']}"
                   for t in self.listed("parked", "stopped")[-5:]]
         return "\n".join(lines) or "No tasks."
@@ -220,7 +238,7 @@ class Tasks:
                 self.say(task["chat_id"], f"🔁 I was restarted. Carrying on with #{task['id']} {task['title']}.")
 
     def _next(self) -> dict | None:
-        if self.halted():
+        if self.halted() or self.paused.is_set():
             return None
         waiting = self.listed("queued")
         if self.hold():
@@ -247,24 +265,35 @@ class Tasks:
         name = f"#{task['id']} {task['title']}"
         meter().task = bill = f"{task['id']}:{task['created']:.0f}"
         meter().title = task["title"]
+        run, result = Run(self, task), "done"
+        self.watch(task, "acting", task["title"])
         try:
-            final = self.kinds[task["kind"]](Run(self, task))
+            final = self.kinds[task["kind"]](run)
             self.update(task["id"], state="done", step="", note=str(final or "")[:500])
             if final:
                 cost = meter().line(bill)
                 self.say(task["chat_id"], f"✅ {name}\n{final}" + (f"\n\n({cost})" if cost else ""))
         except Yielded:
+            result = ""                         # not over: it comes back
             self.update(task["id"], state="queued")
         except Stopped:
+            result = "stopped"
             self.update(task["id"], state="stopped")
             self.say(task["chat_id"], f"⏹ Stopped {name}. /retry_{task['id']} carries on where it was.")
         except Exception as e:
             if not isinstance(e, (Blocked, *RETRY)):
                 logger.exception("task %s failed", task["id"])
             why = str(e) or type(e).__name__
+            result = f"blocked: {why[:200]}"
             self.update(task["id"], state="parked", note=why[:500])
             self.say(task["chat_id"], f"❗ {name} is blocked: {why}\n/retry_{task['id']}   /cancel_{task['id']}")
         finally:
+            if result:
+                spent, seconds = meter().line(bill), time.time() - self.running["began"]
+                result = run.receipt.pop("result", result) if result == "done" else result
+                self.watch(task, result.partition(":")[0], f"{seconds:.1f} s, {spent or 'free'}" + result.partition(":")[1] + result.partition(":")[2])
+                receipts.write(id=task["id"], task=task["title"], source="telegram" if task["chat_id"] else "laptop", seconds=round(seconds, 2),
+                               waited=round(self.running["began"] - task["created"], 2), cost=spent, result=result, **run.receipt)
             self.running = None
             meter().task = meter().title = ""
 

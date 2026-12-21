@@ -37,7 +37,9 @@ def display(monkeypatch):
     monkeypatch.setattr(ui, "_name_at", lambda x, y: "")
     monkeypatch.setattr(ui.time, "sleep", lambda s: None)
     monkeypatch.setitem(ui._SHOT, "screen", None)
-    monkeypatch.setitem(ui._SHOT, "print", b"")
+    monkeypatch.setitem(ui._SHOT, "full", None)
+    monkeypatch.setitem(ui._SHOT, "task", None)
+    monkeypatch.setitem(ui._SHOT, "origin", (0, 0))
     return fake
 
 

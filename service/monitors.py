@@ -14,6 +14,7 @@ import time
 from typing import Callable
 
 logger = logging.getLogger(__name__)
+HOT_C = 92                              # this processor slows itself down at about 97
 
 
 def read_sensors() -> dict:
@@ -35,6 +36,9 @@ def read_sensors() -> dict:
             readings["plugged_in"] = bool(battery.power_plugged)
     except Exception:
         pass
+    from brain.prepare import hot
+    if warm := hot():
+        readings["temperature_c"] = warm
     return readings
 
 
@@ -52,7 +56,7 @@ class Monitors(threading.Thread):
         self.sensors = sensors
         self.running = True
         self._active: set[str] = set()     # alerts currently raised
-        self._ram_strikes = 0
+        self._ram_strikes = self._hot_strikes = 0
         self._last_plugged: bool | None = None
         self._last_diary = time.time()
 
@@ -94,6 +98,14 @@ class Monitors(threading.Thread):
             msg = self._raise("ram", self._ram_strikes >= 3,
                               f"🧠 Memory has been above {self.ram_high:.0f}% for a few minutes "
                               f"(now {ram:.0f}%).")
+            if msg:
+                alerts.append(msg)
+
+        heat = r.get("temperature_c")
+        if heat is not None:
+            self._hot_strikes = self._hot_strikes + 1 if heat >= HOT_C else 0
+            msg = self._raise("heat", self._hot_strikes >= 3,
+                              f"🌡 The laptop has been at {heat:.0f} °C for a few minutes. Give it air; I prepare less until it cools.")
             if msg:
                 alerts.append(msg)
         return alerts

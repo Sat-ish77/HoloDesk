@@ -254,6 +254,19 @@ def browser_new_tab(args: dict, ctx: ToolContext) -> dict:
     return _run(lambda page: _pw().new_tab(page, url))
 
 
+def browser_switch_tab(args: dict, ctx: ToolContext) -> dict:
+    name = (args.get("name") or "").strip().lower()
+
+    def job(page):
+        # By address first: asking a sleeping tab for its title would hang.
+        found = [p for p in page.context.pages if name.replace(" ", "") in p.url.split("?")[0].lower()]
+        if len(found) != 1:
+            return {"success": False, "error": f"{len(found)} tabs match '{name}'"}
+        _pw().controller.use_tab(found[0])
+        return {"success": True, "response": f"Switched to the {name} tab."}
+    return _run(job)
+
+
 # ---------------------------------------------------------------- social
 def _remember(snap: dict) -> dict:
     _MAP["elements"] = {el["ref"]: el for el in snap["elements"]}
@@ -671,6 +684,10 @@ def build() -> list[Tool]:
                  "target": {"type": "string", "description": "Site name or URL, e.g. 'gmail'. Empty opens Google."}}},
              handler=browser_new_tab, risk=Risk.ACT,
              keywords=("new tab", "another tab", "same chrome", "same window", "नयाँ ट्याब", "naya tab", "arko tab")),
+        Tool(name="browser_switch_tab", shelf=True,
+             description="Go to a tab that is already open in HoloDesk Chrome, by a word from its address ('gmail', 'lever').",
+             parameters={"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+             handler=browser_switch_tab, risk=Risk.ACT, keywords=("switch tab", "other tab", "go to the tab", "tab")),
         Tool(name="gmail_compose",
              description=("Draft a NEW email in Gmail: recipient (a contact's name or an address), subject "
                           "and body. Draft only, NOT sent. Returns the address Gmail resolved and the text "

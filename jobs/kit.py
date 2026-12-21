@@ -42,6 +42,16 @@ def master() -> dict:
         raise KitError("Your resume facts are missing (data/resume/master.json).") from None
 
 
+def saved_fact(name: str) -> str:
+    """Your own name, email, phone and so on, for "type my email". From the resume facts, on this laptop."""
+    me, name = master(), name.lower().strip()
+    contact = " | ".join(me.get("contact") or ())
+    found = {"email": re.search(r"[\w.+-]+@[\w.-]+\w", contact), "phone": re.search(r"\(?\d{3}\)?[ -]?\d{3}-?\d{4}", contact),
+             "linkedin": re.search(r"(?:https?://)?(?:www\.)?linkedin\.com/\S+", contact), "github": re.search(r"(?:https?://)?github\.com/\S+", contact)}
+    key = next((k for k in found if name.startswith(k)), "")
+    return found[key][0] if key and found[key] else {"name": me["name"], "full name": me["name"], "school": me.get("school", ""), "city": contact.partition(" | ")[0]}.get(name, "")
+
+
 def _hits(text: str, stack: list[str]) -> int:
     return sum(bool(re.search(STACK[s][1], text, re.I)) for s in stack)
 
